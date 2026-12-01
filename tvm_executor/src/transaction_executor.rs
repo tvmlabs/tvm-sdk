@@ -202,7 +202,7 @@ impl Default for ExecuteParams {
             #[cfg(feature = "wasmtime")]
             wasm_component_cache: HashMap::new(),
             mvconfig: MVConfig::default(),
-            engine_version: crate::STATE_V2_ENGINE_VERSION,
+            engine_version: crate::PRE_STATE_V2_ENGINE_VERSION,
             check_history_proof_hash: None,
         }
     }

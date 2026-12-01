@@ -1,3 +1,5 @@
+/// Last engine version not using State V2 message and balance rules.
+pub const PRE_STATE_V2_ENGINE_VERSION: semver::Version = semver::Version::new(1, 0, 8);
 /// First engine version using State V2 message and balance rules.
 pub const STATE_V2_ENGINE_VERSION: semver::Version = semver::Version::new(1, 0, 9);
 
