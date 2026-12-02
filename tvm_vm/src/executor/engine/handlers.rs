@@ -18,6 +18,8 @@ use tvm_types::types::ExceptionCode;
 
 use crate::error::TvmError;
 use crate::executor::blockchain::*;
+#[cfg(all(feature = "gosh", not(target_arch = "wasm32")))]
+use crate::executor::bls_pop::execute_bls_pop_verify;
 #[cfg(feature = "gosh")]
 use crate::executor::chk_hist_proof::execute_chk_hist_proof;
 use crate::executor::config::*;
@@ -425,6 +427,8 @@ impl Handlers {
                 .set(0x4A, execute_zkhalo2_verify_with_vk)
                 .set(0x4B, execute_keccak256)
                 .set(0x50, execute_chk_hist_proof);
+            #[cfg(not(target_arch = "wasm32"))]
+            c7_handlers.set(0x4C, execute_bls_pop_verify);
             // Pre-build VK + KZG params in background so the first
             // ZKHALO2VERIFY call doesn't block for seconds.
             crate::executor::zk_halo2::warmup_halo2();

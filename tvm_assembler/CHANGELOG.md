@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- `BLSPOPVERIFY` mnemonic, assembled to `C7 4C`.
+
 ## [3.1.0] - 2026-10-16
 
 ### Added

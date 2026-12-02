@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- `bls::POP_DST`, `bls::pop_sign` and `bls::pop_verify`: BLS12-381 min-pk sign/verify under the proof-of-possession DST `BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_`. `pop_verify` returns `false` on wrong lengths, undecodable or out-of-subgroup points and the identity key.
+
 ## Version 2.11.0
 
 ### New
