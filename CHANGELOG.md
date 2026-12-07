@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+Crate-level detail is in [`tvm_vm`](tvm_vm/CHANGELOG.md), [`tvm_assembler`](tvm_assembler/CHANGELOG.md) and [`tvm_types`](tvm_types/CHANGELOG.md).
+
+### Breaking Changes
+- Consensus: `BLSPOPVERIFY` (`C74C`) is enabled on `gosh` builds starting with TVM engine version 1.0.9. Earlier engine versions treat it as an unknown opcode. Upgrade validators before activating engine version 1.0.9.
+
+### New / Improvements
+- New VM instruction `BLSPOPVERIFY` (`C74C`, `gosh` feature, not on wasm32): checks a BLS12-381 min-pk proof of possession. Stack `pk ctx sig - ?` (three slices); the signed message is `pk ‖ ctx`, the DST is `BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_`. A slice containing cell references returns `false`. Flat price 61000 gas. `tvm_assembler` assembles the mnemonic, so `gosh.blsPopVerify` in `sold` can compile once the compiler takes this SDK.
+
 ## [3.1.0] - 2026-10-16
 
 Crate-level detail is in [`tvm_vm`](tvm_vm/CHANGELOG.md) and [`tvm_assembler`](tvm_assembler/CHANGELOG.md).
