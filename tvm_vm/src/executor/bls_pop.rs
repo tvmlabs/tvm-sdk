@@ -10,6 +10,7 @@
 // limitations under the License.
 
 //! BLSPOPVERIFY — BLS12-381 (min-pk) proof-of-possession check.
+//! Available from TVM engine version 1.0.9.
 //!
 //! Stack: `pk ctx sig - ?`, all three are slices.
 //! - `pk`: the 48-byte compressed G1 public key;
@@ -20,9 +21,9 @@
 //!
 //! The signed message is `pk ‖ ctx`, the domain separation tag is
 //! `BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_`. Pushes `true` only when the
-//! signature verifies; wrong lengths, a `ctx` that is not whole bytes, points
-//! that do not decode or lie outside the subgroup, and the identity key push
-//! `false`. Only non-slice operands and stack underflow throw.
+//! signature verifies. Slices with references, wrong lengths, a `ctx` that is
+//! not whole bytes, invalid points, and the identity key push `false`.
+//! Non-slice operands and stack underflow throw.
 
 use tvm_types::bls::BLS_PUBLIC_KEY_LEN;
 use tvm_types::bls::BLS_SIG_LEN;
@@ -51,6 +52,9 @@ pub(crate) fn execute_bls_pop_verify(engine: &mut Engine) -> Status {
     let ok = pk.remaining_bits() == BLS_PUBLIC_KEY_LEN * 8
         && sig.remaining_bits() == BLS_SIG_LEN * 8
         && ctx.remaining_bits() % 8 == 0
+        && pk.remaining_references() == 0
+        && ctx.remaining_references() == 0
+        && sig.remaining_references() == 0
         && {
             let pk = pk.get_bytestring(0);
             let mut msg = pk.clone();

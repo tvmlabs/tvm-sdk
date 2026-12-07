@@ -88,6 +88,14 @@ fn execute_unknown(engine: &mut Engine) -> Status {
     err!(ExceptionCode::InvalidOpcode)
 }
 
+#[cfg(all(feature = "gosh", not(target_arch = "wasm32")))]
+fn execute_versioned_bls_pop_verify(engine: &mut Engine) -> Status {
+    if engine.get_version() < semver::Version::new(1, 0, 9) {
+        return execute_unknown(engine);
+    }
+    execute_bls_pop_verify(engine)
+}
+
 #[derive(Clone, Copy)]
 enum Handler {
     Direct(ExecuteHandler),
@@ -428,7 +436,7 @@ impl Handlers {
                 .set(0x4B, execute_keccak256)
                 .set(0x50, execute_chk_hist_proof);
             #[cfg(not(target_arch = "wasm32"))]
-            c7_handlers.set(0x4C, execute_bls_pop_verify);
+            c7_handlers.set(0x4C, execute_versioned_bls_pop_verify);
             // Pre-build VK + KZG params in background so the first
             // ZKHALO2VERIFY call doesn't block for seconds.
             crate::executor::zk_halo2::warmup_halo2();

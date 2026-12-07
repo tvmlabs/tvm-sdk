@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
-- `BLSPOPVERIFY` (`C74C`, `gosh` feature, not built for wasm32), stack `pk ctx sig - ?`. `pk` is a slice with the 48-byte compressed G1 public key, `sig` a slice with the 96-byte compressed G2 signature, `ctx` a slice with any whole number of bytes. Verifies `sig` over `pk ‖ ctx` under the DST `BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_`, with subgroup checks on both points and the identity key rejected. Pushes `true` only on success; wrong lengths, a `ctx` that is not whole bytes and points that do not decode push `false`. A non-slice operand throws a type check error, a short stack throws a stack underflow. Gas: flat `BLS_POP_VERIFY_GAS_PRICE` = 61000.
+- `BLSPOPVERIFY` (`C74C`, engine version 1.0.9 or later, `gosh` feature, not built for wasm32), stack `pk ctx sig - ?`. `pk` is a slice with the 48-byte compressed G1 public key, `sig` a slice with the 96-byte compressed G2 signature, `ctx` a slice with any whole number of bytes. Verifies `sig` over `pk ‖ ctx` under the DST `BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_`, with subgroup checks on both points and the identity key rejected. Pushes `true` only on success; slices containing references, wrong lengths, a `ctx` that is not whole bytes, or invalid points push `false`. Before 1.0.9, the instruction raises `InvalidOpcode` and consumes the ordinary unknown-opcode gas. A non-slice operand throws a type check error, a short stack throws a stack underflow. Gas: flat `BLS_POP_VERIFY_GAS_PRICE` = 61000.
 - `Gas::bls_pop_verify_price()`.
 
 ## [3.1.0] - 2026-10-16

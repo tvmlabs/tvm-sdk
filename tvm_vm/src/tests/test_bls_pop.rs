@@ -1,7 +1,11 @@
+use tvm_types::BuilderData;
+use tvm_types::Cell;
+use tvm_types::ExceptionCode;
 use tvm_types::SliceData;
 use tvm_types::bls::BlsKeyPair;
 use tvm_types::bls::pop_sign;
 
+use crate::error::tvm_exception_code;
 use crate::executor::bls_pop::BLS_POP_VERIFY_GAS_PRICE;
 use crate::executor::bls_pop::execute_bls_pop_verify;
 use crate::executor::engine::Engine;
@@ -142,4 +146,42 @@ fn refuses_short_stack_and_non_slices() {
     engine.cc.stack.push(StackItem::int(0));
     engine.cc.stack.push(slice(&sig));
     assert!(execute_bls_pop_verify(&mut engine).is_err());
+}
+
+#[test]
+fn rejects_references_in_each_operand() {
+    fn with_reference(bytes: &[u8]) -> StackItem {
+        let mut builder = BuilderData::with_raw(bytes.to_vec(), bytes.len() * 8).unwrap();
+        builder.checked_append_reference(Cell::default()).unwrap();
+        StackItem::Slice(SliceData::load_cell(builder.into_cell().unwrap()).unwrap())
+    }
+
+    let ctx = [0xAB; 32];
+    let (pk, sig) = pop_for(&ctx);
+    assert!(run(slice(&pk), slice(&ctx), slice(&sig)));
+    assert!(!run(with_reference(&pk), slice(&ctx), slice(&sig)));
+    assert!(!run(slice(&pk), with_reference(&ctx), slice(&sig)));
+    assert!(!run(slice(&pk), slice(&ctx), with_reference(&sig)));
+}
+
+#[test]
+fn opcode_activation_matches_node_probe() {
+    fn probe(opcode: u8, version: semver::Version) -> (Option<ExceptionCode>, i64) {
+        let code = SliceData::from_raw(vec![0xC7, opcode], 16);
+        let mut engine =
+            Engine::with_capabilities(0).setup_with_libraries(code, None, None, None, vec![]);
+        engine.set_version(version);
+        let before = engine.gas_used();
+        let error = engine.execute().unwrap_err();
+        (tvm_exception_code(&error), engine.gas_used() - before)
+    }
+
+    let retired = semver::Version::new(1, 0, 8);
+    let disabled = probe(0x4C, retired.clone());
+    assert_eq!(disabled.0, Some(ExceptionCode::InvalidOpcode));
+    assert_eq!(disabled, probe(0x4D, retired));
+
+    let enabled = probe(0x4C, semver::Version::new(1, 0, 9));
+    assert_eq!(enabled.0, Some(ExceptionCode::StackUnderflow));
+    assert!(enabled.1 >= BLS_POP_VERIFY_GAS_PRICE);
 }
