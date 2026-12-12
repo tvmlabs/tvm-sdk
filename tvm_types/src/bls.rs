@@ -531,6 +531,37 @@ pub fn create_random_nodes_info(total_num_of_nodes: u16, attempts: u16) -> Nodes
 #[cfg(not(target_arch = "wasm32"))]
 pub const DST: [u8; 43] = *b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_NUL_";
 
+/// Domain separation tag of the BLS proof-of-possession ciphersuite (IETF BLS
+/// signature draft, min-pk). Different from [`DST`], so a proof of possession
+/// and an ordinary signature can never stand in for each other.
+#[cfg(not(target_arch = "wasm32"))]
+pub const POP_DST: [u8; 43] = *b"BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
+
+/// Signs `msg` under [`POP_DST`]: the counterpart of [`pop_verify`] for tools
+/// and tests. For a proof of possession `msg` starts with the signer's own
+/// compressed public key.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn pop_sign(sk_bytes: &[u8; BLS_SECRET_KEY_LEN], msg: &[u8]) -> Result<[u8; BLS_SIG_LEN]> {
+    let sk = convert_secret_key_bytes_to_secret_key(sk_bytes)?;
+    Ok(sk.sign(msg, &POP_DST, &[]).to_bytes())
+}
+
+/// Verifies a BLS proof of possession: `sig_bytes` must be a min-pk signature
+/// by the owner of `pk_bytes` over `msg` under [`POP_DST`]. Returns `false`
+/// for byte strings of the wrong length, points that do not decode or lie
+/// outside the subgroup, the identity public key, and a wrong signature.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn pop_verify(sig_bytes: &[u8], msg: &[u8], pk_bytes: &[u8]) -> bool {
+    if sig_bytes.len() != BLS_SIG_LEN || pk_bytes.len() != BLS_PUBLIC_KEY_LEN {
+        return false;
+    }
+    let (Ok(sig), Ok(pk)) = (Signature::from_bytes(sig_bytes), PublicKey::from_bytes(pk_bytes))
+    else {
+        return false;
+    };
+    sig.verify(true, msg, &POP_DST, &[], &pk, true) == BLST_ERROR::BLST_SUCCESS
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct BlsSignature {
     pub sig_bytes: [u8; BLS_SIG_LEN],

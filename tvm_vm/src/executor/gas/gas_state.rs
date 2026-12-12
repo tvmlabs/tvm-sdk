@@ -17,6 +17,8 @@ use tvm_types::error;
 use tvm_types::types::ExceptionCode;
 
 use crate::error::TvmError;
+#[cfg(all(feature = "gosh", not(target_arch = "wasm32")))]
+use crate::executor::bls_pop::BLS_POP_VERIFY_GAS_PRICE;
 #[cfg(feature = "gosh")]
 use crate::executor::chk_hist_proof::CHKHISTPROOF_GAS_PRICE;
 #[cfg(feature = "gosh")]
@@ -247,6 +249,11 @@ impl Gas {
     #[cfg(feature = "gosh")]
     pub const fn keccak256_price() -> i64 {
         KECCAK256_GAS_PRICE
+    }
+
+    #[cfg(all(feature = "gosh", not(target_arch = "wasm32")))]
+    pub const fn bls_pop_verify_price() -> i64 {
+        BLS_POP_VERIFY_GAS_PRICE
     }
 
     #[cfg(feature = "gosh")]
