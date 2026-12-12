@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [3.1.1] - 2026-10-12
 
 Crate-level detail is in [`tvm_vm`](tvm_vm/CHANGELOG.md), [`tvm_assembler`](tvm_assembler/CHANGELOG.md) and [`tvm_types`](tvm_types/CHANGELOG.md).
 
