@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Breaking Changes
+- `tvm_client`: `account.get_account` has two new error codes. `AccountNotFound` (624): the server answered 404 with `code` `account_not_found`; this used to be `NotFound` (622). `StateUnavailable` (625): the server answered 503, or any status with `code` `state_unavailable` or `bk_unavailable`; this used to be `InvalidServerResponse` (605). Code that detects a missing account by 622 has to check 624 too, and keep 622 for BK and block-manager releases that answer a plain-text 404. Treat 625 as retryable.
+- `tvm_client`: `account.get_account` fails with `InvalidServerResponse` (605) on a 200 answer with an empty `boc` instead of returning it.
+
+### New / Improvements
+- `tvm_client`: an `account.get_account` error for a status other than 200 carries `data.http_status` and `data.response_body` — the body as JSON, or as text when it is not JSON. `AccountNotFound` also carries `account_id`, `dapp_id`, `thread_id`, `height`, `block_id` and `state_timestamp` of the state the account was looked up in; `StateUnavailable` carries `thread_id` when the server reports it. The message of a 404 `NotFound` quotes the response body, up to 512 characters.
+- `tvm_client`: `ResultOfGetAccount` has optional `thread_id` and `height` of the finalized state the account was read from, when the server reports them. In one thread a greater `height` is a newer state: compare them with `thread_id` and `height` of an `AccountNotFound` to tell which of two answers is newer.
+
 ## [3.1.1] - 2026-12-12
 
 Crate-level detail is in [`tvm_vm`](tvm_vm/CHANGELOG.md), [`tvm_assembler`](tvm_assembler/CHANGELOG.md) and [`tvm_types`](tvm_types/CHANGELOG.md).

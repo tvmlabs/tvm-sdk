@@ -1,5 +1,5 @@
 {
-  "version": "3.0.5",
+  "version": "3.1.1",
   "modules": [
     {
       "name": "client",
@@ -1334,14 +1334,14 @@
             {
               "name": "boc",
               "type": "String",
-              "summary": null,
+              "summary": "Account BOC, base64-encoded.",
               "description": null
             },
             {
               "name": "dapp_id",
               "type": "String",
-              "summary": null,
-              "description": null
+              "summary": "Dapp ID the account was read from.",
+              "description": "`params.dapp_id` when the server does not report it."
             },
             {
               "name": "state_timestamp",
@@ -1351,14 +1351,34 @@
                 "number_type": "UInt",
                 "number_size": 64
               },
-              "summary": null,
+              "summary": "Timestamp of the finalized state the account was read from.",
               "description": null
             },
             {
               "name": "account_id",
               "type": "String",
-              "summary": null,
-              "description": null
+              "summary": "Account ID.",
+              "description": "`params.account_id` when the server does not report it."
+            },
+            {
+              "name": "thread_id",
+              "type": "Optional",
+              "optional_inner": {
+                "type": "String"
+              },
+              "summary": "Thread of the finalized state the account was read from, 68 hex characters.",
+              "description": "Absent when the server does not report it."
+            },
+            {
+              "name": "height",
+              "type": "Optional",
+              "optional_inner": {
+                "type": "BigInt",
+                "number_type": "UInt",
+                "number_size": 64
+              },
+              "summary": "Height of that state's block in `thread_id`.",
+              "description": "Absent when the server does not report it."
             }
           ],
           "summary": null,
@@ -1368,8 +1388,8 @@
       "functions": [
         {
           "name": "get_account",
-          "summary": null,
-          "description": null,
+          "summary": "Returns the account state from the REST API (`GET /v2/account`).",
+          "description": "Errors that tell what happened to the account:\n\n- `AccountNotFound` (624): the finalized state of the account's thread has\n  no such account. `data` holds `account_id`, `dapp_id`, `thread_id`,\n  `height`, `block_id` and `state_timestamp` of that state, as far as the\n  server reports them.\n- `StateUnavailable` (625): the server has no state to read the account from\n  right now. Retry later. `data.thread_id` names the thread when the server\n  reports it.\n- `NotFound` (622): a 404 that does not say `account_not_found`, from a\n  wrong route, a proxy or a server of an earlier release.\n- `InvalidServerResponse` (605): any other status, or a 200 response with a\n  missing or empty `boc`.\n\nEvery error for a status other than 200 carries `data.http_status` and\n`data.response_body`: the body as JSON, or as text when it is not JSON.",
           "params": [
             {
               "name": "context",
@@ -12869,6 +12889,20 @@
               "value": "623",
               "summary": null,
               "description": null
+            },
+            {
+              "name": "AccountNotFound",
+              "type": "Number",
+              "value": "624",
+              "summary": "The account is not in the finalized state of its thread.",
+              "description": "Returned by `account.get_account`; `data` names that state."
+            },
+            {
+              "name": "StateUnavailable",
+              "type": "Number",
+              "value": "625",
+              "summary": "The server has no state to read the account from right now.",
+              "description": "Returned by `account.get_account`; retry later."
             }
           ],
           "summary": null,

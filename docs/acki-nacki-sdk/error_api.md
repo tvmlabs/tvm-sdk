@@ -42,6 +42,8 @@ All the fields in `ErrorData` are optional and their presence depends on the err
     exit_arg
     account_address?: string
     local_error: ErrorData
+    http_status?: number
+    response_body?: any
 }
 ```
 
@@ -84,6 +86,16 @@ Address of the account
 **local\_error: ErrorData**
 
 Result of local transaction emulation performed after the message was not successfully delivered.
+
+**http\_status**
+
+HTTP status of a REST request the server answered with a status other than 200. Set by `account.get_account`.
+
+**response\_body**
+
+Body of that answer: the parsed JSON, or the text as is when it is not JSON.
+
+`account.get_account` adds fields of its own to `AccountNotFound` (624) and `StateUnavailable` (625): see [get\_account](types-and-methods/mod_account.md#get_account).
 
 ## Error example
 

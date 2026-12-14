@@ -1146,7 +1146,9 @@ enum NetErrorCode {
     ModifyUrlFailed = 620,
     SendMessageFailed = 621,
     NotFound = 622,
-    AllAttemptsFailed = 623
+    AllAttemptsFailed = 623,
+    AccountNotFound = 624,
+    StateUnavailable = 625
 }
 ```
 One of the following value:
@@ -1174,6 +1176,10 @@ One of the following value:
 - `SendMessageFailed = 621`
 - `NotFound = 622`
 - `AllAttemptsFailed = 623`
+- `AccountNotFound = 624` – The account is not in the finalized state of its thread.
+<br>Returned by `account.get_account`; `data` names that state.
+- `StateUnavailable = 625` – The server has no state to read the account from right now.
+<br>Returned by `account.get_account`; retry later.
 
 
 ## OrderBy

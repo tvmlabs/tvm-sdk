@@ -34,12 +34,38 @@ pub enum ErrorCode {
     SendMessageFailed = 621,
     NotFound = 622,
     AllAttemptsFailed = 623,
+    /// The account is not in the finalized state of its thread. Returned by
+    /// `account.get_account`; `data` names that state.
+    AccountNotFound = 624,
+    /// The server has no state to read the account from right now. Returned by
+    /// `account.get_account`; retry later.
+    StateUnavailable = 625,
 }
+
+/// Longest part of a response body quoted in an error message. The whole body
+/// is in `data.response_body`.
+const RESPONSE_EXCERPT_MAX_CHARS: usize = 512;
 
 pub struct Error;
 
 fn error(code: ErrorCode, message: String) -> ClientError {
     ClientError::with_code_message(code as u32, message)
+}
+
+fn response_body_value(body: &str) -> Value {
+    serde_json::from_str(body).unwrap_or_else(|_| Value::String(body.to_owned()))
+}
+
+/// The body cut to `RESPONSE_EXCERPT_MAX_CHARS` characters, `None` if blank.
+fn response_excerpt(body: &str) -> Option<String> {
+    let body = body.trim();
+    if body.is_empty() {
+        return None;
+    }
+    Some(match body.char_indices().nth(RESPONSE_EXCERPT_MAX_CHARS) {
+        Some((cut, _)) => format!("{}…", &body[..cut]),
+        None => body.to_owned(),
+    })
 }
 
 impl Error {
@@ -277,6 +303,27 @@ impl Error {
         error(ErrorCode::NotFound, format!("Not found: {}", err))
     }
 
+    /// Error for a REST GET of `url` answered with a status other than 200:
+    /// `Unauthorized` for 401, `NotFound` for 404, `InvalidServerResponse`
+    /// otherwise. `data.http_status` is the status, `data.response_body` the
+    /// body: parsed JSON, or the text as is when it is not JSON.
+    pub(crate) fn http_get_failed(url: &str, response: &FetchResult) -> ClientError {
+        let mut err = match response.status {
+            401 => Self::unauthorized(response),
+            404 => {
+                let mut message = format!("Resource not found: {url}");
+                if let Some(excerpt) = response_excerpt(&response.body) {
+                    message.push_str(&format!(", response: {excerpt}"));
+                }
+                Self::not_found(&message)
+            }
+            _ => Self::invalid_server_response(&response.body),
+        };
+        err.data_mut()["http_status"] = response.status.into();
+        err.data_mut()["response_body"] = response_body_value(&response.body);
+        err
+    }
+
     pub fn all_attempts_failed(err: Option<ClientError>) -> ClientError {
         let err_msg = match err {
             Some(e) => format!(" Last error: {}", e),
@@ -335,6 +382,37 @@ mod tests {
             extensions.unwrap().get("code").and_then(|v| v.as_str()),
             Some("WRONG_PRODUCER")
         );
+    }
+
+    fn response(status: u16, body: &str) -> FetchResult {
+        FetchResult {
+            status,
+            headers: Default::default(),
+            body: body.to_owned(),
+            url: "http://bm/v2/account".to_owned(),
+            remote_address: None,
+        }
+    }
+
+    #[test]
+    fn http_get_failed_quotes_a_bounded_excerpt_of_a_404_body() {
+        // Multi-byte characters: the cut must fall on a character boundary.
+        let body = "я".repeat(RESPONSE_EXCERPT_MAX_CHARS + 100);
+        let err = Error::http_get_failed("http://bm/v2/account", &response(404, &body));
+
+        assert_eq!(err.code(), ErrorCode::NotFound as u32);
+        let expected = format!("{}…", "я".repeat(RESPONSE_EXCERPT_MAX_CHARS));
+        assert!(err.message().ends_with(&format!("response: {expected}")), "{}", err.message());
+        // The message is cut, `data` is not.
+        assert_eq!(err.data()["response_body"], body);
+        assert_eq!(err.data()["http_status"], 404);
+    }
+
+    #[test]
+    fn http_get_failed_leaves_an_empty_404_body_out_of_the_message() {
+        let err = Error::http_get_failed("http://bm/v2/account", &response(404, ""));
+        assert_eq!(err.message(), "Not found: Resource not found: http://bm/v2/account");
+        assert_eq!(err.data()["response_body"], "");
     }
 
     #[test]

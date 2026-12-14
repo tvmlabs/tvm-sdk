@@ -838,13 +838,8 @@ impl ServerLink {
             Ok(response) => {
                 if response.status == 200 {
                     response.body_as_json(true)
-                } else if response.status == 401 {
-                    Err(Error::unauthorized(&response))
-                } else if response.status == 404 {
-                    Err(Error::not_found(&format!("Resource not found: {url}")))
                 } else {
-                    // HTTP_CODE 500 and any other unhandled codes
-                    Err(Error::invalid_server_response(response.body))
+                    Err(Error::http_get_failed(url.as_str(), &response))
                 }
             }
         };

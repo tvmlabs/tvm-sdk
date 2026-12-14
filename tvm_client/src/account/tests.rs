@@ -21,7 +21,9 @@ use crate::ClientConfig;
 use crate::ClientContext;
 use crate::account;
 use crate::account::ParamsOfGetAccount;
+use crate::error::ClientError;
 use crate::error::ClientResult;
+use crate::net::ErrorCode;
 use crate::net::NetworkConfig;
 
 const ACC_HEX: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -152,7 +154,227 @@ async fn get_account_fills_ids_when_server_omits_them() -> ClientResult<()> {
     .await?;
     assert_eq!(account.account_id, ACC_HEX);
     assert_eq!(account.dapp_id, DAPP_HEX);
+    assert_eq!(account.thread_id, None);
+    assert_eq!(account.height, None);
     handle.abort();
+    Ok(())
+}
+
+// Each test below serves one class of `/v2/account` answer, as BK and BM give
+// it, and checks the error code and `data` the client gets.
+
+const OTHER_DAPP_HEX: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+const THREAD_HEX: &str = "00000000000000000000000000000000000000000000000000000000000000000001";
+const BLOCK_HEX: &str = "4444444444444444444444444444444444444444444444444444444444444444";
+
+/// A server whose `/v2/account` gives every request the same answer. Returns
+/// the server and a client pointed at it.
+async fn serve_account_answer(
+    status: StatusCode,
+    content_type: &'static str,
+    body: String,
+) -> (JoinHandle<()>, Arc<ClientContext>) {
+    let app = Router::new().route(
+        "/v2/account",
+        get(move || async move {
+            (status, [(axum::http::header::CONTENT_TYPE, content_type)], body).into_response()
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (handle, make_client(port))
+}
+
+async fn get_account_error(status: StatusCode, body: serde_json::Value) -> ClientError {
+    get_account_error_raw(status, "application/json", body.to_string()).await
+}
+
+async fn get_account_error_raw(
+    status: StatusCode,
+    content_type: &'static str,
+    body: String,
+) -> ClientError {
+    let (handle, client) = serve_account_answer(status, content_type, body).await;
+    let result = account::get_account(
+        client,
+        ParamsOfGetAccount { account_id: ACC_HEX.to_owned(), dapp_id: DAPP_HEX.to_owned() },
+    )
+    .await;
+    handle.abort();
+    match result {
+        Ok(account) => panic!("expected an error, got {account:?}"),
+        Err(err) => err,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn get_account_maps_account_not_found() {
+    // After a redirect BK reports the dApp it looked in, not the requested one.
+    let body = json!({
+        "code": "account_not_found",
+        "message": "Account not found in the finalized state",
+        "account_id": ACC_HEX,
+        "dapp_id": OTHER_DAPP_HEX,
+        "thread_id": THREAD_HEX,
+        "height": 42,
+        "block_id": BLOCK_HEX,
+        "state_timestamp": 1_700_000_002_u64,
+    });
+    let err = get_account_error(StatusCode::NOT_FOUND, body.clone()).await;
+
+    assert_eq!(err.code(), ErrorCode::AccountNotFound as u32, "got: {err}");
+    let data = err.data();
+    assert_eq!(data["account_id"], ACC_HEX);
+    assert_eq!(data["dapp_id"], OTHER_DAPP_HEX);
+    assert_eq!(data["thread_id"], THREAD_HEX);
+    assert_eq!(data["height"], 42);
+    assert_eq!(data["block_id"], BLOCK_HEX);
+    assert_eq!(data["state_timestamp"], 1_700_000_002_u64);
+    assert_eq!(data["http_status"], 404);
+    assert_eq!(data["response_body"], body);
+    for part in [ACC_HEX, OTHER_DAPP_HEX, THREAD_HEX, "height 42"] {
+        assert!(err.message().contains(part), "message lacks {part}: {}", err.message());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn get_account_maps_state_unavailable() {
+    let body = json!({
+        "code": "state_unavailable",
+        "message": "No finalized state of the thread",
+        "account_id": ACC_HEX,
+        "dapp_id": DAPP_HEX,
+        "thread_id": THREAD_HEX,
+    });
+    let err = get_account_error(StatusCode::SERVICE_UNAVAILABLE, body.clone()).await;
+
+    assert_eq!(err.code(), ErrorCode::StateUnavailable as u32, "got: {err}");
+    let data = err.data();
+    assert_eq!(data["thread_id"], THREAD_HEX);
+    assert_eq!(data["account_id"], ACC_HEX);
+    assert_eq!(data["dapp_id"], DAPP_HEX);
+    assert_eq!(data["http_status"], 503);
+    assert_eq!(data["response_body"], body);
+    assert!(data.get("height").is_none(), "no height in a 503: {data}");
+    assert!(err.message().contains("retry later"), "got: {}", err.message());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn get_account_maps_bk_unavailable_to_state_unavailable() {
+    // block-manager, when no BK answered with anything but 5xx.
+    let body = json!({
+        "code": "bk_unavailable",
+        "message": "All BK API endpoints failed",
+        "account_id": ACC_HEX,
+        "dapp_id": DAPP_HEX,
+    });
+    let err = get_account_error(StatusCode::SERVICE_UNAVAILABLE, body).await;
+
+    assert_eq!(err.code(), ErrorCode::StateUnavailable as u32, "got: {err}");
+    assert!(err.data().get("thread_id").is_none());
+    assert!(err.message().contains("All BK API endpoints failed"), "got: {}", err.message());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn get_account_maps_unavailable_code_on_any_status() {
+    let err = get_account_error(StatusCode::BAD_GATEWAY, json!({ "code": "bk_unavailable" })).await;
+    assert_eq!(err.code(), ErrorCode::StateUnavailable as u32, "got: {err}");
+    assert_eq!(err.data()["http_status"], 502);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn get_account_maps_any_503_to_state_unavailable() {
+    // A proxy in front of block-manager answers 503 in text.
+    let err = get_account_error_raw(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "text/plain",
+        "Service Temporarily Unavailable".to_owned(),
+    )
+    .await;
+
+    assert_eq!(err.code(), ErrorCode::StateUnavailable as u32, "got: {err}");
+    let data = err.data();
+    assert_eq!(data["response_body"], "Service Temporarily Unavailable");
+    // Nothing in the body to take them from: the request's own.
+    assert_eq!(data["account_id"], ACC_HEX);
+    assert_eq!(data["dapp_id"], DAPP_HEX);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn get_account_keeps_unmarked_404_as_not_found() {
+    // A wrong route, a proxy, or a BK of an earlier release: no
+    // `account_not_found` marker. The body is quoted in the message.
+    let err =
+        get_account_error_raw(StatusCode::NOT_FOUND, "text/plain", "404 page not found".to_owned())
+            .await;
+    assert_eq!(err.code(), ErrorCode::NotFound as u32, "got: {err}");
+    assert!(err.message().contains("404 page not found"), "got: {}", err.message());
+    assert_eq!(err.data()["http_status"], 404);
+    assert_eq!(err.data()["response_body"], "404 page not found");
+    assert!(err.data().get("thread_id").is_none());
+
+    let body = json!({ "code": "no_route", "message": "no such route" });
+    let err = get_account_error(StatusCode::NOT_FOUND, body.clone()).await;
+    assert_eq!(err.code(), ErrorCode::NotFound as u32, "got: {err}");
+    assert_eq!(err.data()["response_body"], body);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn get_account_keeps_other_statuses_as_invalid_server_response() {
+    let body = json!({ "code": "internal", "message": "storage failure" });
+    let err = get_account_error(StatusCode::INTERNAL_SERVER_ERROR, body.clone()).await;
+    assert_eq!(err.code(), ErrorCode::InvalidServerResponse as u32, "got: {err}");
+    assert_eq!(err.data()["http_status"], 500);
+    assert_eq!(err.data()["response_body"], body);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn get_account_keeps_unauthorized_whatever_the_body() {
+    let err =
+        get_account_error(StatusCode::UNAUTHORIZED, json!({ "code": "bk_unavailable" })).await;
+    assert_eq!(err.code(), ErrorCode::Unauthorized as u32, "got: {err}");
+    assert_eq!(err.data()["http_status"], 401);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn get_account_rejects_200_with_empty_boc() {
+    let body = json!({ "boc": "", "account_id": ACC_HEX, "dapp_id": DAPP_HEX });
+    let (handle, client) =
+        serve_account_answer(StatusCode::OK, "application/json", body.to_string()).await;
+    let err = account::get_account(
+        client,
+        ParamsOfGetAccount { account_id: ACC_HEX.to_owned(), dapp_id: DAPP_HEX.to_owned() },
+    )
+    .await
+    .expect_err("an empty boc is not an account");
+    handle.abort();
+    assert_eq!(err.code(), ErrorCode::InvalidServerResponse as u32, "got: {err}");
+    assert!(err.message().contains("boc"), "got: {}", err.message());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn get_account_returns_thread_id_and_height() -> ClientResult<()> {
+    let body = json!({
+        "boc": "te6ccAAS",
+        "account_id": ACC_HEX,
+        "dapp_id": DAPP_HEX,
+        "state_timestamp": 1_700_000_001_u64,
+        "thread_id": THREAD_HEX,
+        "height": 42,
+    });
+    let (handle, client) =
+        serve_account_answer(StatusCode::OK, "application/json", body.to_string()).await;
+    let account = account::get_account(
+        client,
+        ParamsOfGetAccount { account_id: ACC_HEX.to_owned(), dapp_id: DAPP_HEX.to_owned() },
+    )
+    .await?;
+    handle.abort();
+    assert_eq!(account.thread_id.as_deref(), Some(THREAD_HEX));
+    assert_eq!(account.height, Some(42));
     Ok(())
 }
 

@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::ClientContext;
 use crate::error::ClientError;
 use crate::error::ClientResult;
+use crate::net::ErrorCode;
 
 mod validate;
 pub use validate::validate_hex_id;
@@ -14,6 +15,10 @@ pub use validate::validate_hex_id;
 mod tests;
 
 const API_VERSION: &str = "v2";
+
+/// Fields of a BK error body copied to the top level of `ClientError.data`.
+const STATE_FIELDS: [&str; 6] =
+    ["account_id", "dapp_id", "thread_id", "height", "block_id", "state_timestamp"];
 
 #[derive(Serialize, Deserialize, ApiType, Default, Clone, Debug)]
 pub struct ParamsOfGetAccount {
@@ -25,10 +30,21 @@ pub struct ParamsOfGetAccount {
 
 #[derive(Serialize, Deserialize, ApiType, Default, Clone, Debug)]
 pub struct ResultOfGetAccount {
+    /// Account BOC, base64-encoded.
     pub boc: String,
+    /// Dapp ID the account was read from. `params.dapp_id` when the server
+    /// does not report it.
     pub dapp_id: String,
+    /// Timestamp of the finalized state the account was read from.
     pub state_timestamp: Option<u64>,
+    /// Account ID. `params.account_id` when the server does not report it.
     pub account_id: String,
+    /// Thread of the finalized state the account was read from, 68 hex
+    /// characters. Absent when the server does not report it.
+    pub thread_id: Option<String>,
+    /// Height of that state's block in `thread_id`. Absent when the server
+    /// does not report it.
+    pub height: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -40,8 +56,30 @@ struct RawAccountResponse {
     state_timestamp: Option<u64>,
     #[serde(default)]
     account_id: Option<String>,
+    #[serde(default)]
+    thread_id: Option<String>,
+    #[serde(default)]
+    height: Option<u64>,
 }
 
+/// Returns the account state from the REST API (`GET /v2/account`).
+///
+/// Errors that tell what happened to the account:
+///
+/// - `AccountNotFound` (624): the finalized state of the account's thread has
+///   no such account. `data` holds `account_id`, `dapp_id`, `thread_id`,
+///   `height`, `block_id` and `state_timestamp` of that state, as far as the
+///   server reports them.
+/// - `StateUnavailable` (625): the server has no state to read the account from
+///   right now. Retry later. `data.thread_id` names the thread when the server
+///   reports it.
+/// - `NotFound` (622): a 404 that does not say `account_not_found`, from a
+///   wrong route, a proxy or a server of an earlier release.
+/// - `InvalidServerResponse` (605): any other status, or a 200 response with a
+///   missing or empty `boc`.
+///
+/// Every error for a status other than 200 carries `data.http_status` and
+/// `data.response_body`: the body as JSON, or as text when it is not JSON.
 #[api_function]
 pub async fn get_account(
     context: Arc<ClientContext>,
@@ -64,8 +102,94 @@ pub async fn get_account(
             "account_id={}&dapp_id={}",
             params.account_id, params.dapp_id
         )))
-        .await?;
+        .await
+        .map_err(|err| classify_get_account_error(err, &params))?;
     parse_get_account_response(value, &params)
+}
+
+/// What a failed `/v2/account` request says about the account.
+#[derive(Debug, PartialEq, Eq)]
+enum AccountLookupFailure {
+    AccountNotFound,
+    StateUnavailable,
+}
+
+fn lookup_failure(http_status: u64, body: Option<&Value>) -> Option<AccountLookupFailure> {
+    let code = body.and_then(|body| body.get("code")).and_then(Value::as_str);
+    match (http_status, code) {
+        (404, Some("account_not_found")) => Some(AccountLookupFailure::AccountNotFound),
+        (503, _) | (_, Some("state_unavailable" | "bk_unavailable")) => {
+            Some(AccountLookupFailure::StateUnavailable)
+        }
+        _ => None,
+    }
+}
+
+/// Turns a `NotFound` or `InvalidServerResponse` from `http_get` into
+/// `AccountNotFound` or `StateUnavailable` when the response says so. Any
+/// other error, `Unauthorized` among them, is returned as is.
+fn classify_get_account_error(mut err: ClientError, params: &ParamsOfGetAccount) -> ClientError {
+    if err.code() != ErrorCode::NotFound as u32
+        && err.code() != ErrorCode::InvalidServerResponse as u32
+    {
+        return err;
+    }
+    let Some(http_status) = err.data().get("http_status").and_then(Value::as_u64) else {
+        return err;
+    };
+    let body = err.data().get("response_body").cloned();
+    let Some(failure) = lookup_failure(http_status, body.as_ref()) else {
+        return err;
+    };
+
+    let data = err.data_mut();
+    for field in STATE_FIELDS {
+        if let Some(value) = body.as_ref().and_then(|body| body.get(field)) {
+            data[field] = value.clone();
+        }
+    }
+    for (field, fallback) in [("account_id", &params.account_id), ("dapp_id", &params.dapp_id)] {
+        if data.get(field).map_or(true, Value::is_null) {
+            data[field] = fallback.as_str().into();
+        }
+    }
+
+    let field = |name: &str| err.data().get(name).map(display_value);
+    let mut message = match failure {
+        AccountLookupFailure::AccountNotFound => format!(
+            "Account not found: account_id {}, dapp_id {}",
+            field("account_id").unwrap_or_default(),
+            field("dapp_id").unwrap_or_default(),
+        ),
+        AccountLookupFailure::StateUnavailable => {
+            format!("Account state is unavailable, retry later: HTTP {http_status}")
+        }
+    };
+    for name in ["thread_id", "height"] {
+        if let Some(value) = field(name) {
+            message.push_str(&format!(", {name} {value}"));
+        }
+    }
+    if let Some(server_message) =
+        body.as_ref().and_then(|body| body.get("message")).and_then(Value::as_str)
+    {
+        message.push_str(&format!(". Server: {server_message}"));
+    }
+
+    err.set_code(match failure {
+        AccountLookupFailure::AccountNotFound => ErrorCode::AccountNotFound,
+        AccountLookupFailure::StateUnavailable => ErrorCode::StateUnavailable,
+    } as u32);
+    err.set_message(message);
+    err
+}
+
+/// A JSON value for a message: strings without quotes.
+fn display_value(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
 }
 
 fn parse_get_account_response(
@@ -77,10 +201,19 @@ fn parse_get_account_response(
     // leave a malformed response with nothing to debug from.
     let raw: RawAccountResponse = serde_json::from_value(value).map_err(|err| {
         ClientError::with_code_message(
-            crate::net::ErrorCode::InvalidServerResponse as u32,
+            ErrorCode::InvalidServerResponse as u32,
             format!("Server response can not be parsed: {err}"),
         )
     })?;
+
+    // A missing account is a 404 `account_not_found`, never a 200: an empty
+    // `boc` is a broken response, not an account to hand back.
+    if raw.boc.trim().is_empty() {
+        return Err(ClientError::with_code_message(
+            ErrorCode::InvalidServerResponse as u32,
+            "Server response has an empty `boc`".to_owned(),
+        ));
+    }
 
     // Defensive: a v3 server is expected to echo `account_id` and `dapp_id`.
     // If it does not, fill from `params` rather than returning empty strings
@@ -94,5 +227,7 @@ fn parse_get_account_response(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| params.account_id.clone()),
         dapp_id: raw.dapp_id.filter(|s| !s.is_empty()).unwrap_or_else(|| params.dapp_id.clone()),
+        thread_id: raw.thread_id.filter(|s| !s.is_empty()),
+        height: raw.height,
     })
 }
