@@ -11,6 +11,8 @@
 
 #[macro_use]
 mod microcode;
+#[cfg(all(feature = "gosh", not(target_arch = "wasm32")))]
+mod bls_pop;
 #[cfg(feature = "gosh")]
 mod keccak256;
 #[macro_use]
@@ -84,6 +86,10 @@ mod test_chk_hist_proof;
 #[cfg(all(test, feature = "gosh"))]
 #[path = "../tests/test_keccak256.rs"]
 mod test_keccak256;
+
+#[cfg(all(test, feature = "gosh", not(target_arch = "wasm32")))]
+#[path = "../tests/test_bls_pop.rs"]
+mod test_bls_pop;
 
 #[cfg(test)]
 #[path = "../tests/test_executor.rs"]

@@ -863,6 +863,7 @@ impl Engine {
         ZKHALO2VERIFY                        => 0xC7, 0x49
         ZKHALO2VERIFYWITHVK                  => 0xC7, 0x4A
         KECCAK256                            => 0xC7, 0x4B
+        BLSPOPVERIFY                         => 0xC7, 0x4C
         CHKHISTPROOF                         => 0xC7, 0x50
     }
 
