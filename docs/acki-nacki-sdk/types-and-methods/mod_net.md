@@ -1179,7 +1179,7 @@ One of the following value:
 - `AccountNotFound = 624` – The account is not in the finalized state of its thread.
 <br>Returned by `account.get_account`; `data` names that state.
 - `StateUnavailable = 625` – The server has no state to read the account from right now.
-<br>Returned by `account.get_account`; retry later.
+<br>Returned by `account.get_account`; retry later, with a bound on attempts.
 
 
 ## OrderBy

@@ -241,6 +241,30 @@ async fn get_account_maps_account_not_found() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn get_account_not_found_skips_body_fields_of_a_wrong_type() {
+    // No ids, a `null` thread and a text height: the ids come from the
+    // request, the other two are left out instead of handed on as they are.
+    let body = json!({
+        "code": "account_not_found",
+        "thread_id": null,
+        "height": "42",
+        "block_id": "",
+    });
+    let err = get_account_error(StatusCode::NOT_FOUND, body).await;
+
+    assert_eq!(err.code(), ErrorCode::AccountNotFound as u32, "got: {err}");
+    let data = err.data();
+    assert_eq!(data["account_id"], ACC_HEX);
+    assert_eq!(data["dapp_id"], DAPP_HEX);
+    for absent in ["thread_id", "height", "block_id", "state_timestamp"] {
+        assert!(data.get(absent).is_none(), "{absent} must be left out: {data}");
+    }
+    // Only the quoted body may show them, not the fields the message names.
+    assert!(!err.message().contains("thread_id null"), "got: {}", err.message());
+    assert!(!err.message().contains("height \"42\""), "got: {}", err.message());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn get_account_maps_state_unavailable() {
     let body = json!({
         "code": "state_unavailable",
@@ -280,9 +304,14 @@ async fn get_account_maps_bk_unavailable_to_state_unavailable() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn get_account_maps_unavailable_code_on_any_status() {
-    let err = get_account_error(StatusCode::BAD_GATEWAY, json!({ "code": "bk_unavailable" })).await;
-    assert_eq!(err.code(), ErrorCode::StateUnavailable as u32, "got: {err}");
-    assert_eq!(err.data()["http_status"], 502);
+    for (status, code) in [
+        (StatusCode::BAD_GATEWAY, "bk_unavailable"),
+        (StatusCode::INTERNAL_SERVER_ERROR, "state_unavailable"),
+    ] {
+        let err = get_account_error(status, json!({ "code": code })).await;
+        assert_eq!(err.code(), ErrorCode::StateUnavailable as u32, "{status} {code}: {err}");
+        assert_eq!(err.data()["http_status"], status.as_u16());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -296,6 +325,8 @@ async fn get_account_maps_any_503_to_state_unavailable() {
     .await;
 
     assert_eq!(err.code(), ErrorCode::StateUnavailable as u32, "got: {err}");
+    // No `message` in a text body: the body itself is quoted.
+    assert!(err.message().contains("Service Temporarily Unavailable"), "got: {}", err.message());
     let data = err.data();
     assert_eq!(data["response_body"], "Service Temporarily Unavailable");
     // Nothing in the body to take them from: the request's own.

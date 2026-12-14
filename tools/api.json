@@ -1389,7 +1389,7 @@
         {
           "name": "get_account",
           "summary": "Returns the account state from the REST API (`GET /v2/account`).",
-          "description": "Errors that tell what happened to the account:\n\n- `AccountNotFound` (624): the finalized state of the account's thread has\n  no such account. `data` holds `account_id`, `dapp_id`, `thread_id`,\n  `height`, `block_id` and `state_timestamp` of that state, as far as the\n  server reports them.\n- `StateUnavailable` (625): the server has no state to read the account from\n  right now. Retry later. `data.thread_id` names the thread when the server\n  reports it.\n- `NotFound` (622): a 404 that does not say `account_not_found`, from a\n  wrong route, a proxy or a server of an earlier release.\n- `InvalidServerResponse` (605): any other status, or a 200 response with a\n  missing or empty `boc`.\n\nEvery error for a status other than 200 carries `data.http_status` and\n`data.response_body`: the body as JSON, or as text when it is not JSON.",
+          "description": "Errors that tell what happened to the account:\n\n- `AccountNotFound` (624): the finalized state of the account's thread has\n  no such account. `data` holds `account_id`, `dapp_id`, `thread_id`,\n  `height`, `block_id` and `state_timestamp` of that state, as far as the\n  server reports them.\n- `StateUnavailable` (625): a 503, or a `code` of `state_unavailable` or\n  `bk_unavailable` on any status but 401. The server has no state to read\n  the account from right now. Retry later, with a bound on attempts:\n  block-manager also answers 503 when every BK fails for good.\n  `data.thread_id` names the thread when the server reports it.\n- `NotFound` (622): a 404 that does not say `account_not_found`, from a\n  wrong route, a proxy or a server of an earlier release.\n- `Unauthorized` (615): a 401, whatever its body.\n- `InvalidServerResponse` (605): any other status, or a 200 response with a\n  missing or empty `boc`. A 200 response that is not JSON gives the client\n  error `HttpRequestParseError` (12).\n\nEvery error for a status other than 200 carries `data.http_status` and\n`data.response_body`: the body as a JSON object or array, or as text\notherwise.",
           "params": [
             {
               "name": "context",
@@ -12902,7 +12902,7 @@
               "type": "Number",
               "value": "625",
               "summary": "The server has no state to read the account from right now.",
-              "description": "Returned by `account.get_account`; retry later."
+              "description": "Returned by `account.get_account`; retry later, with a bound on attempts."
             }
           ],
           "summary": null,

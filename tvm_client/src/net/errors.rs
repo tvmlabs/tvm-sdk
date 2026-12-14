@@ -38,7 +38,7 @@ pub enum ErrorCode {
     /// `account.get_account`; `data` names that state.
     AccountNotFound = 624,
     /// The server has no state to read the account from right now. Returned by
-    /// `account.get_account`; retry later.
+    /// `account.get_account`; retry later, with a bound on attempts.
     StateUnavailable = 625,
 }
 
@@ -52,20 +52,13 @@ fn error(code: ErrorCode, message: String) -> ClientError {
     ClientError::with_code_message(code as u32, message)
 }
 
+/// The body as a JSON object or array, or as text otherwise: a text body that
+/// happens to parse as a number or `null` stays text.
 fn response_body_value(body: &str) -> Value {
-    serde_json::from_str(body).unwrap_or_else(|_| Value::String(body.to_owned()))
-}
-
-/// The body cut to `RESPONSE_EXCERPT_MAX_CHARS` characters, `None` if blank.
-fn response_excerpt(body: &str) -> Option<String> {
-    let body = body.trim();
-    if body.is_empty() {
-        return None;
+    match serde_json::from_str::<Value>(body) {
+        Ok(value @ (Value::Object(_) | Value::Array(_))) => value,
+        _ => Value::String(body.to_owned()),
     }
-    Some(match body.char_indices().nth(RESPONSE_EXCERPT_MAX_CHARS) {
-        Some((cut, _)) => format!("{}…", &body[..cut]),
-        None => body.to_owned(),
-    })
 }
 
 impl Error {
@@ -303,16 +296,29 @@ impl Error {
         error(ErrorCode::NotFound, format!("Not found: {}", err))
     }
 
+    /// A response body cut to `RESPONSE_EXCERPT_MAX_CHARS` characters for an
+    /// error message, `None` if blank.
+    pub(crate) fn response_excerpt(body: &str) -> Option<String> {
+        let body = body.trim();
+        if body.is_empty() {
+            return None;
+        }
+        Some(match body.char_indices().nth(RESPONSE_EXCERPT_MAX_CHARS) {
+            Some((cut, _)) => format!("{}…", &body[..cut]),
+            None => body.to_owned(),
+        })
+    }
+
     /// Error for a REST GET of `url` answered with a status other than 200:
     /// `Unauthorized` for 401, `NotFound` for 404, `InvalidServerResponse`
     /// otherwise. `data.http_status` is the status, `data.response_body` the
-    /// body: parsed JSON, or the text as is when it is not JSON.
+    /// body: a JSON object or array, or the text as is otherwise.
     pub(crate) fn http_get_failed(url: &str, response: &FetchResult) -> ClientError {
         let mut err = match response.status {
             401 => Self::unauthorized(response),
             404 => {
                 let mut message = format!("Resource not found: {url}");
-                if let Some(excerpt) = response_excerpt(&response.body) {
+                if let Some(excerpt) = Self::response_excerpt(&response.body) {
                     message.push_str(&format!(", response: {excerpt}"));
                 }
                 Self::not_found(&message)
@@ -413,6 +419,21 @@ mod tests {
         let err = Error::http_get_failed("http://bm/v2/account", &response(404, ""));
         assert_eq!(err.message(), "Not found: Resource not found: http://bm/v2/account");
         assert_eq!(err.data()["response_body"], "");
+    }
+
+    #[test]
+    fn http_get_failed_keeps_only_objects_and_arrays_as_json() {
+        for text in ["404", "null", "\"quoted\"", "Bad Gateway"] {
+            let err = Error::http_get_failed("http://bm/v2/account", &response(502, text));
+            assert_eq!(err.data()["response_body"], text, "body {text}");
+        }
+        let err = Error::http_get_failed(
+            "http://bm/v2/account",
+            &response(500, r#"{"code":"internal"}"#),
+        );
+        assert_eq!(err.data()["response_body"], json!({ "code": "internal" }));
+        let err = Error::http_get_failed("http://bm/v2/account", &response(500, "[1]"));
+        assert_eq!(err.data()["response_body"], json!([1]));
     }
 
     #[test]

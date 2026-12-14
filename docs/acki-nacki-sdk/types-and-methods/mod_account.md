@@ -25,16 +25,21 @@ Errors that tell what happened to the account:
   no such account. `data` holds `account_id`, `dapp_id`, `thread_id`,
   `height`, `block_id` and `state_timestamp` of that state, as far as the
   server reports them.
-- `StateUnavailable` (625): the server has no state to read the account from
-  right now. Retry later. `data.thread_id` names the thread when the server
-  reports it.
+- `StateUnavailable` (625): a 503, or a `code` of `state_unavailable` or
+  `bk_unavailable` on any status but 401. The server has no state to read
+  the account from right now. Retry later, with a bound on attempts:
+  block-manager also answers 503 when every BK fails for good.
+  `data.thread_id` names the thread when the server reports it.
 - `NotFound` (622): a 404 that does not say `account_not_found`, from a
   wrong route, a proxy or a server of an earlier release.
+- `Unauthorized` (615): a 401, whatever its body.
 - `InvalidServerResponse` (605): any other status, or a 200 response with a
-  missing or empty `boc`.
+  missing or empty `boc`. A 200 response that is not JSON gives the client
+  error `HttpRequestParseError` (12).
 
 Every error for a status other than 200 carries `data.http_status` and
-`data.response_body`: the body as JSON, or as text when it is not JSON.
+`data.response_body`: the body as a JSON object or array, or as text
+otherwise.
 
 ```ts
 type ParamsOfGetAccount = {

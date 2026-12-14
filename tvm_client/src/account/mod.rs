@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::ClientContext;
 use crate::error::ClientError;
 use crate::error::ClientResult;
+use crate::net::Error;
 use crate::net::ErrorCode;
 
 mod validate;
@@ -16,9 +17,12 @@ mod tests;
 
 const API_VERSION: &str = "v2";
 
-/// Fields of a BK error body copied to the top level of `ClientError.data`.
-const STATE_FIELDS: [&str; 6] =
-    ["account_id", "dapp_id", "thread_id", "height", "block_id", "state_timestamp"];
+/// Fields of a BK error body copied to the top level of `ClientError.data`
+/// when they are non-empty strings.
+const STRING_FIELDS: [&str; 4] = ["account_id", "dapp_id", "thread_id", "block_id"];
+/// Fields of a BK error body copied to the top level of `ClientError.data`
+/// when they are unsigned integers.
+const NUMBER_FIELDS: [&str; 2] = ["height", "state_timestamp"];
 
 #[derive(Serialize, Deserialize, ApiType, Default, Clone, Debug)]
 pub struct ParamsOfGetAccount {
@@ -70,16 +74,21 @@ struct RawAccountResponse {
 ///   no such account. `data` holds `account_id`, `dapp_id`, `thread_id`,
 ///   `height`, `block_id` and `state_timestamp` of that state, as far as the
 ///   server reports them.
-/// - `StateUnavailable` (625): the server has no state to read the account from
-///   right now. Retry later. `data.thread_id` names the thread when the server
-///   reports it.
+/// - `StateUnavailable` (625): a 503, or a `code` of `state_unavailable` or
+///   `bk_unavailable` on any status but 401. The server has no state to read
+///   the account from right now. Retry later, with a bound on attempts:
+///   block-manager also answers 503 when every BK fails for good.
+///   `data.thread_id` names the thread when the server reports it.
 /// - `NotFound` (622): a 404 that does not say `account_not_found`, from a
 ///   wrong route, a proxy or a server of an earlier release.
+/// - `Unauthorized` (615): a 401, whatever its body.
 /// - `InvalidServerResponse` (605): any other status, or a 200 response with a
-///   missing or empty `boc`.
+///   missing or empty `boc`. A 200 response that is not JSON gives the client
+///   error `HttpRequestParseError` (12).
 ///
 /// Every error for a status other than 200 carries `data.http_status` and
-/// `data.response_body`: the body as JSON, or as text when it is not JSON.
+/// `data.response_body`: the body as a JSON object or array, or as text
+/// otherwise.
 #[api_function]
 pub async fn get_account(
     context: Arc<ClientContext>,
@@ -142,14 +151,23 @@ fn classify_get_account_error(mut err: ClientError, params: &ParamsOfGetAccount)
         return err;
     };
 
+    // A field of an unexpected type, `null` among them, is left out rather
+    // than handed on under a documented name.
+    let body_field = |name: &str| body.as_ref().and_then(|body| body.get(name)).cloned();
     let data = err.data_mut();
-    for field in STATE_FIELDS {
-        if let Some(value) = body.as_ref().and_then(|body| body.get(field)) {
-            data[field] = value.clone();
+    for field in STRING_FIELDS {
+        if let Some(value) = body_field(field).filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        {
+            data[field] = value;
+        }
+    }
+    for field in NUMBER_FIELDS {
+        if let Some(value) = body_field(field).filter(Value::is_u64) {
+            data[field] = value;
         }
     }
     for (field, fallback) in [("account_id", &params.account_id), ("dapp_id", &params.dapp_id)] {
-        if data.get(field).map_or(true, Value::is_null) {
+        if data.get(field).is_none() {
             data[field] = fallback.as_str().into();
         }
     }
@@ -170,10 +188,17 @@ fn classify_get_account_error(mut err: ClientError, params: &ParamsOfGetAccount)
             message.push_str(&format!(", {name} {value}"));
         }
     }
-    if let Some(server_message) =
-        body.as_ref().and_then(|body| body.get("message")).and_then(Value::as_str)
-    {
-        message.push_str(&format!(". Server: {server_message}"));
+    // The server's own words; a body without them (a proxy's page, say) is
+    // quoted instead, so the message alone tells a proxy from a BK.
+    match body.as_ref().and_then(|body| body.get("message")).and_then(Value::as_str) {
+        Some(server_message) => message.push_str(&format!(". Server: {server_message}")),
+        None => {
+            if let Some(excerpt) =
+                body.as_ref().and_then(|body| Error::response_excerpt(&display_value(body)))
+            {
+                message.push_str(&format!(", response: {excerpt}"));
+            }
+        }
     }
 
     err.set_code(match failure {

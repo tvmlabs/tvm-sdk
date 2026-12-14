@@ -93,7 +93,7 @@ HTTP status of a REST request the server answered with a status other than 200. 
 
 **response\_body**
 
-Body of that answer: the parsed JSON, or the text as is when it is not JSON.
+Body of that answer: a JSON object or array, or the text as is otherwise.
 
 `account.get_account` adds fields of its own to `AccountNotFound` (624) and `StateUnavailable` (625): see [get\_account](types-and-methods/mod_account.md#get_account).
 
