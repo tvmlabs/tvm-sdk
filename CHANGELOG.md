@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [3.1.2] - 2026-12-15
 
 ### Breaking Changes
 - `tvm_client`: `account.get_account` has two new error codes. `AccountNotFound` (624): the server answered 404 with `code` `account_not_found`; this used to be `NotFound` (622). `StateUnavailable` (625): the server answered 503, or any status but 401 with `code` `state_unavailable` or `bk_unavailable`; this used to be `InvalidServerResponse` (605). Code that detects a missing account by 622 has to check 624 too, and keep 622 for BK and block-manager releases that answer a plain-text 404. Retry 625 later with a bound on attempts: block-manager answers 503 also when every BK fails for good.
