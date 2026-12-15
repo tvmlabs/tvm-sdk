@@ -187,8 +187,13 @@ jobs:
             chmod +x artifacts-"$suffix"/*
             cd artifacts-"$suffix"
             for file in *; do
-              archive="${file%.exe}-$version-$suffix.tar.gz"
-              tar -czvf "$archive" "$file"
+              name="${file%.exe}-$version-$suffix"
+              # .zip is the archive format Windows users and tooling expect
+              if [[ "$suffix" == windows-* ]]; then
+                zip -9 "$name.zip" "$file"
+              else
+                tar -czvf "$name.tar.gz" "$file"
+              fi
             done
             cd ..
             ls -lA artifacts-"$suffix"
@@ -225,7 +230,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release upload "${{ github.ref_name }}" \
-            artifacts-*/**.tar.gz \
+            artifacts-*/*.tar.gz \
+            artifacts-*/*.zip \
             --clobber
 
   trigger-acki-nacki:
