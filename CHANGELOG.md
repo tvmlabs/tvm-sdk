@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.1.2] - 2026-12-15
+
+### Breaking Changes
+- `tvm_client`: `account.get_account` has two new error codes. `AccountNotFound` (624): the server answered 404 with `code` `account_not_found`; this used to be `NotFound` (622). `StateUnavailable` (625): the server answered 503, or any status but 401 with `code` `state_unavailable` or `bk_unavailable`; this used to be `InvalidServerResponse` (605). Code that detects a missing account by 622 has to check 624 too, and keep 622 for BK and block-manager releases that answer a plain-text 404. Retry 625 later with a bound on attempts: block-manager answers 503 also when every BK fails for good.
+- `tvm_client`: `account.get_account` fails with `InvalidServerResponse` (605) on a 200 answer with an empty `boc` instead of returning it.
+- `tvm_client`: `ResultOfGetAccount` has two new fields, `thread_id` and `height` (below). Rust code that builds the struct field by field has to add them or end with `..Default::default()`.
+
+### New / Improvements
+- `tvm_client`: an `account.get_account` error for a status other than 200 carries `data.http_status` and `data.response_body` — the body as a JSON object or array, or as text otherwise. `AccountNotFound` also carries `account_id`, `dapp_id`, `thread_id`, `height`, `block_id` and `state_timestamp` of the state the account was looked up in; `StateUnavailable` carries `thread_id` when the server reports it. The message of a 404 `NotFound` quotes the response body, up to 512 characters.
+- `tvm_client`: `ResultOfGetAccount` has optional `thread_id` and `height` of the finalized state the account was read from, when the server reports them. In one thread a greater `height` is a newer state: compare them with `thread_id` and `height` of an `AccountNotFound` to tell which of two answers is newer.
+- `tvm-cli`: `account`, `run` and the other commands that read an account report a missing one as `Account not found: account_id …, dapp_id …, thread_id …, height …` when the node answers with typed errors, instead of `Not found: Resource not found: <url>`. Scripts that match the old text have to match the new one too.
+
 ## [3.1.1] - 2026-12-12
 
 Crate-level detail is in [`tvm_vm`](tvm_vm/CHANGELOG.md), [`tvm_assembler`](tvm_assembler/CHANGELOG.md) and [`tvm_types`](tvm_types/CHANGELOG.md).

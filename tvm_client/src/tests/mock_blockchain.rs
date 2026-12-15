@@ -7,6 +7,8 @@ use super::mock_blockchain_support::TEST_ACCOUNT_ID;
 use super::mock_blockchain_support::TEST_BAD_JSON_ACCOUNT_ID;
 use super::mock_blockchain_support::TEST_DAPP_ID;
 use super::mock_blockchain_support::TEST_NOT_JSON_ACCOUNT_ID;
+use super::mock_blockchain_support::TEST_PLAIN_404_ACCOUNT_ID;
+use super::mock_blockchain_support::TEST_THREAD_ID;
 use crate::ClientConfig;
 use crate::ClientContext;
 use crate::account;
@@ -234,7 +236,21 @@ async fn get_account_maps_mock_blockchain_rest_errors() {
     )
     .await;
     let not_found = expect_client_err(not_found);
-    assert_eq!(not_found.code(), ErrorCode::NotFound as u32);
+    assert_eq!(not_found.code(), ErrorCode::AccountNotFound as u32, "got: {not_found}");
+    assert_eq!(not_found.data()["thread_id"], TEST_THREAD_ID);
+    assert_eq!(not_found.data()["height"], 7);
+
+    let plain_not_found = account::get_account(
+        authorized.clone(),
+        ParamsOfGetAccount {
+            account_id: TEST_PLAIN_404_ACCOUNT_ID.to_owned(),
+            dapp_id: TEST_DAPP_ID.to_owned(),
+        },
+    )
+    .await;
+    let plain_not_found = expect_client_err(plain_not_found);
+    assert_eq!(plain_not_found.code(), ErrorCode::NotFound as u32, "got: {plain_not_found}");
+    assert_eq!(plain_not_found.data()["http_status"], 404);
 
     let invalid_response = account::get_account(
         authorized.clone(),
