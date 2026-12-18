@@ -18,6 +18,11 @@ pub(super) const TEST_BAD_JSON_ACCOUNT_ID: &str =
     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 pub(super) const TEST_NOT_JSON_ACCOUNT_ID: &str =
     "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+pub(super) const TEST_PLAIN_404_ACCOUNT_ID: &str =
+    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+pub(super) const TEST_THREAD_ID: &str =
+    "00000000000000000000000000000000000000000000000000000000000000000001";
+const TEST_BLOCK_ID: &str = "7777777777777777777777777777777777777777777777777777777777777777";
 
 #[derive(Clone)]
 struct MockState {
@@ -209,12 +214,30 @@ fn handle_account_v3(
             "account_id": TEST_ACCOUNT_ID
         }))
         .into_response(),
-        // Test case: not found - return 404
+        // Test case: not found - a BK with typed errors answers 404 with
+        // `code` `account_not_found` and the state it looked in
         (
             "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
             _,
             Some("Bearer secret"),
-        ) => (StatusCode::NOT_FOUND, "not found").into_response(),
+        ) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "code": "account_not_found",
+                "message": "Account not found",
+                "account_id": account_id,
+                "dapp_id": dapp_id,
+                "thread_id": TEST_THREAD_ID,
+                "height": 7_u64,
+                "block_id": TEST_BLOCK_ID,
+                "state_timestamp": 1_700_000_001_u64,
+            })),
+        )
+            .into_response(),
+        // Test case: not found from a BK of an earlier release - plain-text 404
+        (TEST_PLAIN_404_ACCOUNT_ID, _, Some("Bearer secret")) => {
+            (StatusCode::NOT_FOUND, "not found").into_response()
+        }
         // Test case: invalid response - return 500
         (
             "5555555555555555555555555555555555555555555555555555555555555555",

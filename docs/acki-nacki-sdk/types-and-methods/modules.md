@@ -25,7 +25,7 @@ Where:
 
 ## [account](mod\_account.md) – Provides information about account.
 
-[get_account](mod\_account.md#get_account)
+[get_account](mod\_account.md#get_account) – Returns the account state from the REST API (`GET /v2/account`).
 
 ## [crypto](mod\_crypto.md) – Crypto functions.
 
