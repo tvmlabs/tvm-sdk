@@ -319,3 +319,52 @@ fn zero_ecc_legacy_inbound_credit_is_still_accepted() {
     assert!(observed.account.balance_checked().get_other(42).unwrap().unwrap().is_zero());
     assert!(observed.out_messages.is_empty());
 }
+
+#[test]
+fn zero_stake_full_slash_action_sequence_keeps_all_three_messages() {
+    // Match the three transfers in BlockKeeperEpochContract.destroy_full_slash.
+    let mut slash = outbound_internal_message(8, 100_000_000, 0);
+    slash.int_header_mut().unwrap().value.set_other(1, 0).unwrap();
+    let mut actions = OutActions::default();
+    actions.push_back(OutAction::new_send(tvm_block::SENDMSG_PAY_FEE_SEPARATELY, slash));
+    actions.push_back(send_action(9, 100_000_000, 0));
+    let mode = tvm_block::SENDMSG_PAY_FEE_SEPARATELY
+        | tvm_block::SENDMSG_DELETE_IF_EMPTY
+        | tvm_block::SENDMSG_ALL_BALANCE;
+    actions.push_back(OutAction::new_send(mode, outbound_internal_message(10, 100_000_000, 0)));
+    let code = compile_code(&format!("{}POP c5\n", push_ref_cell_asm(&action_cell(actions))));
+    for patch in [8, 9] {
+        let params = NodeExecuteParamsFixture {
+            engine_version: semver::Version::new(1, 0, patch),
+            ..Default::default()
+        };
+        let observed = ExecutionHarness::default()
+            .run(code.clone(), internal_message(7, 7, 1_000_000_000), params)
+            .unwrap();
+        let phase = observed.ordinary_description().action.unwrap();
+        assert!(phase.success, "{phase:?}");
+        assert_eq!(phase.status_change, AccStatusChange::Deleted);
+        assert_eq!(observed.out_messages.len(), 3);
+        assert!(
+            observed.out_messages[0].get_value().unwrap().get_other(1).unwrap().unwrap().is_zero()
+        );
+    }
+}
+
+#[test]
+fn legacy_incoming_value_above_current_message_limit_is_credited_in_full() {
+    let mut msg = internal_message(1, 7, 1_000_000_000);
+    let value = &mut msg.int_header_mut().unwrap().value;
+    for id in 10..43 {
+        value.set_other(id, u128::from(id)).unwrap();
+    }
+    let expected = value.other.clone();
+    let params = NodeExecuteParamsFixture {
+        engine_version: semver::Version::new(1, 0, 9),
+        ..Default::default()
+    };
+    let observed = ExecutionHarness::default().run(compile_code("ACCEPT"), msg, params).unwrap();
+    assert!(!observed.ordinary_description().aborted);
+    assert_eq!(observed.account.balance_checked().other, expected);
+    assert!(observed.out_messages.is_empty());
+}

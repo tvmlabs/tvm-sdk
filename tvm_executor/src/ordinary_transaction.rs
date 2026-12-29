@@ -133,7 +133,15 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
         let is_version_1_0_3 = params.engine_version >= semver::Version::new(1, 0, 3);
         let original_account_is_none = account.is_none();
         let mut need_to_burn = Grams::zero();
+        let limits =
+            crate::active_ecc_limits(&params.engine_version, params.extra_currency_limits)?;
         let mut acc_balance = account.balance().cloned().unwrap_or_default();
+        if limits.is_some() {
+            crate::remove_zero_ecc(&mut acc_balance.other)?;
+        }
+        // The queue does not identify the originating engine. Keep credits
+        // compatible and enforce the message limit at creation.
+        let opening_balance = acc_balance.clone();
         let mut msg_balance = in_msg.get_value().cloned().unwrap_or_default();
         let original_msg_balance = msg_balance.clone();
         let gas_config = self.config().get_gas_config(false);
@@ -280,7 +288,7 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
 
         log::debug!(target: "executor",
             "storage_phase: {}", if description.storage_ph.is_some() {"present"} else {"none"});
-        let mut original_acc_balance = account.balance().cloned().unwrap_or_default();
+        let mut original_acc_balance = opening_balance;
         original_acc_balance.sub(tr.total_fees())?;
 
         if !description.credit_first && !is_ext_msg {
@@ -405,6 +413,7 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
                         need_to_burn,
                         message_src_dapp_id,
                         &params.engine_version,
+                        limits,
                     ) {
                         Ok(ActionPhaseResult { phase, messages, copyleft_reward }) => {
                             if !phase.success {
