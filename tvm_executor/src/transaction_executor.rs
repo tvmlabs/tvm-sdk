@@ -775,6 +775,7 @@ pub trait TransactionExecutor {
         Ok((result.phase, result.messages))
     }
 
+    /// Compatibility entry point for callers without an engine version.
     fn action_phase_with_copyleft(
         &self,
         tr: &mut Transaction,
@@ -792,6 +793,44 @@ pub trait TransactionExecutor {
         need_to_burn: Grams,
         message_src_dapp_id: Option<UInt256>,
     ) -> Result<ActionPhaseResult> {
+        self.action_phase_with_copyleft_versioned(
+            tr,
+            acc,
+            original_acc_balance,
+            acc_balance,
+            msg_remaining_balance,
+            compute_phase_fees,
+            actions_cell,
+            new_data,
+            my_addr,
+            is_special,
+            available_credit,
+            minted_shell,
+            need_to_burn,
+            message_src_dapp_id,
+            &semver::Version::new(1, 0, 8),
+        )
+    }
+
+    fn action_phase_with_copyleft_versioned(
+        &self,
+        tr: &mut Transaction,
+        acc: &mut Account,
+        _original_acc_balance: &CurrencyCollection,
+        acc_balance: &mut CurrencyCollection,
+        msg_remaining_balance: &mut CurrencyCollection,
+        compute_phase_fees: &Grams,
+        actions_cell: Cell,
+        new_data: Option<Cell>,
+        my_addr: &MsgAddressInt,
+        is_special: bool,
+        available_credit: i128,
+        minted_shell: &mut i128,
+        need_to_burn: Grams,
+        message_src_dapp_id: Option<UInt256>,
+        engine_version: &semver::Version,
+    ) -> Result<ActionPhaseResult> {
+        let reject_zero = engine_version >= &semver::Version::new(1, 0, 9);
         let mut need_to_reserve = need_to_burn.as_u64_quiet();
         let mut out_msgs = vec![];
         let mut acc_copy = acc.clone();
@@ -821,10 +860,6 @@ pub trait TransactionExecutor {
             return Ok(ActionPhaseResult::from_phase(phase));
         }
         phase.tot_actions = actions.len() as i16;
-        log::debug!(target: "executor", "\nActions {:#?}",
-                actions
-        );
-
         let process_err_code =
             |mut err_code: i32, i: usize, phase: &mut TrActionPhase| -> Result<bool> {
                 if err_code == -1 {
@@ -896,6 +931,7 @@ pub trait TransactionExecutor {
                         my_addr,
                         &total_reserved_value,
                         &mut account_deleted,
+                        reject_zero,
                     );
                     match result {
                         Ok(_) => {
@@ -907,12 +943,12 @@ pub trait TransactionExecutor {
                     }
                 }
                 OutAction::ReserveCurrency { mode, mut value } => {
-                    log::debug!(target: "executor", "RESERVE: mode {:?}, value {:?}, acc_remaining {:?}, original_acc_balance {:?}, need_to_reserve {:?}", mode, value, acc_remaining_balance, original_acc_balance, need_to_reserve);
                     match reserve_action_handler(
                         mode,
                         &mut value,
                         &mut acc_remaining_balance,
                         &mut need_to_reserve,
+                        reject_zero,
                     ) {
                         Ok(reserved_value) => {
                             phase.spec_actions += 1;
@@ -948,7 +984,13 @@ pub trait TransactionExecutor {
                 OutAction::CopyLeft { .. } => 0,
                 OutAction::MintToken { value } => {
                     let mut add_value = CurrencyCollection::new();
-                    if is_special {
+                    if !is_special {
+                        RESULT_CODE_NOT_SPECIAL_CONTRACT
+                    } else if reject_zero
+                        && !value.iterate(|amount| Ok(!amount.is_zero())).unwrap_or(false)
+                    {
+                        RESULT_CODE_INVALID_BALANCE
+                    } else {
                         add_value.other = value;
                         match acc_remaining_balance.add(&add_value) {
                             Ok(_) => {
@@ -957,8 +999,6 @@ pub trait TransactionExecutor {
                             }
                             Err(_) => RESULT_CODE_UNSUPPORTED,
                         }
-                    } else {
-                        RESULT_CODE_NOT_SPECIAL_CONTRACT
                     }
                 }
                 OutAction::BurnToken { value, key } => {
@@ -1113,6 +1153,7 @@ pub trait TransactionExecutor {
                     my_addr,
                     &total_reserved_value,
                     &mut account_deleted,
+                    reject_zero,
                 );
                 if need_to_reserve != 0 {
                     free_to_send.grams.add(&Grams::from(need_to_reserve))?;
@@ -1690,6 +1731,7 @@ fn outmsg_action_handler(
     my_addr: &MsgAddressInt,
     reserved_value: &CurrencyCollection,
     account_deleted: &mut bool,
+    reject_zero: bool,
 ) -> std::result::Result<CurrencyCollection, i32> {
     // we cannot send all balance from account and from message simultaneously ?
     let invalid_flags = SENDMSG_REMAINING_MSG_BALANCE
@@ -1777,16 +1819,19 @@ fn outmsg_action_handler(
         if (mode & SENDMSG_ALL_BALANCE) != 0 {
             // send all remaining account balance
             result_value = acc_balance.clone();
-            //    if need_to_reserve != 0 {
-            // match result_value.grams.sub(&Grams::from(need_to_burn)) {
-            // Ok(true) => (),
-            // Ok(false) => {
-            // result_value.grams = Grams::zero();
-            // return Err(skip.map(|_| RESULT_CODE_NOT_ENOUGH_GRAMS).unwrap_or_default());
-            // }
-            // Err(_) => return Err(RESULT_CODE_UNSUPPORTED),
-            // }
-            // }
+            if reject_zero {
+                // Remove only stored zeros from the outgoing copy. Keep the
+                // original dictionary intact for the debit and for rollback.
+                acc_balance
+                    .other
+                    .iterate_with_keys(|key: u32, amount| {
+                        if amount.is_zero() {
+                            result_value.other.remove(&key)?;
+                        }
+                        Ok(true)
+                    })
+                    .map_err(|_| RESULT_CODE_INVALID_BALANCE)?;
+            }
             int_header.value = result_value.clone();
 
             mode &= !SENDMSG_PAY_FEE_SEPARATELY;
@@ -1839,11 +1884,11 @@ fn outmsg_action_handler(
         );
         return Err(skip.map(|_| RESULT_CODE_NOT_ENOUGH_GRAMS).unwrap_or_default());
     }
-    match acc_balance.sub(&result_value) {
+    match acc_balance.sub_action_value(&result_value, reject_zero) {
         Ok(false) | Err(_) => {
             log::warn!(
                 target: "executor",
-                "account balance {} is too small, cannot send {}", acc_balance, result_value
+                "cannot debit outgoing extra currencies"
             );
             return Err(skip.map(|_| RESULT_CODE_NOT_ENOUGH_EXTRA).unwrap_or_default());
         }
@@ -1918,6 +1963,7 @@ fn reserve_action_handler(
     val: &mut CurrencyCollection,
     acc_remaining_balance: &mut CurrencyCollection,
     need_to_reserve: &mut u64,
+    reject_zero: bool,
 ) -> std::result::Result<CurrencyCollection, i32> {
     if mode > RESERVE_ALL_BUT {
         return Err(RESULT_CODE_UNKNOWN_OR_INVALID_ACTION);
@@ -1946,7 +1992,7 @@ fn reserve_action_handler(
     if remaining.grams.as_u128() < reserved.grams.as_u128() {
         return Err(RESULT_CODE_NOT_ENOUGH_GRAMS);
     }
-    let result = remaining.sub(&reserved);
+    let result = remaining.sub_action_value(&reserved, reject_zero);
     match result {
         Err(_) => return Err(RESULT_CODE_INVALID_BALANCE),
         Ok(false) => return Err(RESULT_CODE_NOT_ENOUGH_EXTRA),
@@ -3150,6 +3196,230 @@ mod tests {
         assert_eq!(acc_balance.grams.as_u128(), original_balance.grams.as_u128() + 8);
     }
 
+    fn ecc_value(entries: &[(u32, u128)]) -> CurrencyCollection {
+        let mut value = CurrencyCollection::with_grams(100_000_000);
+        for &(id, amount) in entries {
+            value.set_other(id, amount).unwrap();
+        }
+        value
+    }
+
+    fn ecc_send(mode: u8, value: CurrencyCollection) -> OutAction {
+        OutAction::new_send(
+            mode,
+            Message::with_int_header(InternalMessageHeader::with_addresses(
+                address(8),
+                masterchain_address(9),
+                value,
+            )),
+        )
+    }
+
+    fn ecc_actions(
+        version: semver::Version,
+        special: bool,
+        balance: &mut CurrencyCollection,
+        actions: impl IntoIterator<Item = OutAction>,
+    ) -> ActionPhaseResult {
+        let mut account = active_account_with_code(8, byte_cell(0xaa));
+        let mut tx = Transaction::with_address_and_status(address(8).address(), account.status());
+        let actions: OutActions = actions.into_iter().collect();
+        DummyExecutor::new()
+            .action_phase_with_copyleft_versioned(
+                &mut tx,
+                &mut account,
+                &balance.clone(),
+                balance,
+                &mut CurrencyCollection::default(),
+                &Grams::zero(),
+                actions.serialize().unwrap(),
+                None,
+                &address(8),
+                special,
+                0,
+                &mut 0,
+                Grams::zero(),
+                None,
+                &version,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn zero_ecc_shared_leaves_fail_before_an_outbound_message_is_created() {
+        let mut value = ecc_value(&[(0, 0), (1, 0)]);
+        let mut root = BuilderData::from_cell(value.other.root().unwrap()).unwrap();
+        let leaf = value.other.root().unwrap().reference(0).unwrap();
+        root.replace_reference_cell(1, leaf);
+        value.other = ExtraCurrencyCollection::with_hashmap(Some(root.into_cell().unwrap()));
+        assert_eq!(value.other.len().unwrap(), 2);
+        for action in [ecc_send(0, value.clone()), OutAction::new_reserve(0, value)] {
+            let mut balance = CurrencyCollection::with_grams(1_000_000_000);
+            let result = ecc_actions(semver::Version::new(1, 0, 9), false, &mut balance, [action]);
+            assert_eq!(result.phase.result_code, RESULT_CODE_NOT_ENOUGH_EXTRA);
+            assert!(result.messages.is_empty());
+        }
+    }
+
+    #[test]
+    fn zero_ecc_debit_stops_before_unreadable_tail_and_rolls_back() {
+        // A full scan would encounter the invalid second leaf and return Err.
+        for amount in [0, 1] {
+            let mut value = ecc_value(&[(0, amount), (1, 1)]);
+            let mut root = BuilderData::from_cell(value.other.root().unwrap()).unwrap();
+            root.replace_reference_cell(1, Cell::default());
+            value.other = ExtraCurrencyCollection::with_hashmap(Some(root.into_cell().unwrap()));
+            assert!(value.other.iterate(|_| Ok(true)).is_err());
+            let mut balance = ecc_value(&[]);
+            let before = balance.clone();
+            assert!(!balance.sub_action_value(&value, true).unwrap());
+            assert_eq!(balance, before);
+        }
+        let mut balance = ecc_value(&[(1, 5), (2, 1)]);
+        let before = balance.clone();
+        assert!(!balance.sub_action_value(&ecc_value(&[(1, 2), (2, 0)]), true).unwrap());
+        assert_eq!(balance, before);
+    }
+
+    #[test]
+    fn zero_ecc_send_and_reserve_follow_engine_version() {
+        for entries in [vec![(1, 0)], vec![(2, 0)], vec![(1, 1), (2, 0)], vec![(0, 0), (1, 1)]] {
+            let value = ecc_value(&entries);
+            for action in [
+                ecc_send(0, value.clone()),
+                ecc_send(SENDMSG_PAY_FEE_SEPARATELY, value.clone()),
+                ecc_send(SENDMSG_EXCHANGE_ECC, value.clone()),
+                OutAction::new_reserve(0, value.clone()),
+                OutAction::new_reserve(RESERVE_ALL_BUT, value.clone()),
+            ] {
+                for (version, accepted) in
+                    [((1, 0, 8), true), ((1, 0, 9), false), ((1, 1, 0), false)]
+                {
+                    let mut balance = ecc_value(&[(1, 5)]);
+                    balance.grams = Grams::from(1_000_000_000u64);
+                    let before = balance.clone();
+                    let result = ecc_actions(
+                        semver::Version::new(version.0, version.1, version.2),
+                        false,
+                        &mut balance,
+                        [action.clone()],
+                    );
+                    assert_eq!(result.phase.success, accepted, "{action:?} {:?}", result.phase);
+                    if !accepted {
+                        assert_eq!(result.phase.result_code, RESULT_CODE_NOT_ENOUGH_EXTRA);
+                        assert_eq!(balance, before);
+                        assert!(result.messages.is_empty());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zero_ecc_does_not_enable_unsupported_send_modes() {
+        for patch in [8, 9] {
+            for mode in [SENDMSG_IGNORE_ERROR, SENDMSG_REMAINING_MSG_BALANCE] {
+                let mut balance = ecc_value(&[]);
+                let result = ecc_actions(
+                    semver::Version::new(1, 0, patch),
+                    false,
+                    &mut balance,
+                    [ecc_send(mode, ecc_value(&[(42, 0)]))],
+                );
+                assert_eq!(result.phase.result_code, RESULT_CODE_UNKNOWN_OR_INVALID_ACTION);
+                assert!(result.messages.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn zero_ecc_mint_requires_permission_before_validation() {
+        for (special, patch, amount, code) in [
+            (false, 9, 0, RESULT_CODE_NOT_SPECIAL_CONTRACT),
+            (false, 9, 1, RESULT_CODE_NOT_SPECIAL_CONTRACT),
+            (true, 8, 0, 0),
+            (true, 9, 0, RESULT_CODE_INVALID_BALANCE),
+            (true, 9, 1, 0),
+        ] {
+            let mut balance = ecc_value(&[]);
+            let action = OutAction::new_mint(ecc_value(&[(1, 3), (2, amount)]).other);
+            let result =
+                ecc_actions(semver::Version::new(1, 0, patch), special, &mut balance, [action]);
+            assert_eq!(result.phase.result_code, code);
+            assert_eq!(result.phase.success, code == 0);
+            assert_eq!(balance.get_other(1).unwrap().is_some(), code == 0);
+            assert_eq!(balance.get_other(2).unwrap().is_some(), code == 0);
+        }
+    }
+
+    #[test]
+    fn zero_ecc_send_all_filters_only_stored_zeros_from_engine_1_0_9() {
+        for entries in [
+            vec![],
+            vec![(1, 0), (2, 0)],
+            vec![(1, 0), (2, 7), (3, 0), (4, 9)],
+            vec![(1, 5), (2, 7)],
+        ] {
+            for (minor, patch, filter) in [(0, 8, false), (0, 9, true), (1, 0, true)] {
+                let mut balance = ecc_value(&entries);
+                let result = ecc_actions(
+                    semver::Version::new(1, minor, patch),
+                    false,
+                    &mut balance,
+                    [ecc_send(SENDMSG_ALL_BALANCE, ecc_value(&[]))],
+                );
+                assert!(result.phase.success, "{:?}", result.phase);
+                assert_eq!(result.messages.len(), 1);
+                let sent = result.messages[0].get_value().unwrap();
+                let expected: Vec<_> =
+                    entries.iter().copied().filter(|&(_, amount)| !filter || amount != 0).collect();
+                assert_eq!(sent.other, ecc_value(&expected).other);
+                assert!(balance.other.is_empty());
+                assert!(balance.grams.is_zero());
+            }
+        }
+    }
+
+    #[test]
+    fn zero_ecc_send_all_preserves_reserved_funds() {
+        let mut balance = ecc_value(&[(1, 0), (2, 7), (3, 9)]);
+        balance.grams = Grams::from(1_000_000_000u64);
+        let reserve = ecc_value(&[(2, 7)]);
+        let result = ecc_actions(
+            semver::Version::new(1, 0, 9),
+            false,
+            &mut balance,
+            [
+                OutAction::new_reserve(0, reserve.clone()),
+                ecc_send(SENDMSG_ALL_BALANCE, ecc_value(&[])),
+            ],
+        );
+        assert!(result.phase.success, "{:?}", result.phase);
+        assert_eq!(result.messages.len(), 1);
+        assert_eq!(result.messages[0].get_value().unwrap().other, ecc_value(&[(3, 9)]).other);
+        assert_eq!(balance, reserve);
+    }
+
+    #[test]
+    fn zero_ecc_does_not_change_funded_actions_or_legacy_credit() {
+        let mut balance = ecc_value(&[(1, 5)]);
+        balance.add(&ecc_value(&[(3, 0)])).unwrap();
+        assert!(balance.get_other(3).unwrap().unwrap().is_zero());
+        for value in [ecc_value(&[]), ecc_value(&[(1, 2)])] {
+            for action in [ecc_send(0, value.clone()), OutAction::new_reserve(0, value)] {
+                let mut old = balance.clone();
+                let mut new = balance.clone();
+                let a =
+                    ecc_actions(semver::Version::new(1, 0, 8), false, &mut old, [action.clone()]);
+                let b = ecc_actions(semver::Version::new(1, 0, 9), false, &mut new, [action]);
+                assert!(a.phase.success && b.phase.success);
+                assert_eq!(old.serialize().unwrap(), new.serialize().unwrap());
+                assert_eq!(a.phase, b.phase);
+                assert_eq!(a.messages, b.messages);
+            }
+        }
+    }
+
     #[test]
     fn action_phase_sets_source_dapp_id_on_outbound_messages() {
         let executor = DummyExecutor::new();
@@ -3318,7 +3588,8 @@ mod tests {
         let mut balance = CurrencyCollection::with_grams(100);
         let mut need_to_reserve = 5;
         let reserved =
-            reserve_action_handler(0, &mut reserve, &mut balance, &mut need_to_reserve).unwrap();
+            reserve_action_handler(0, &mut reserve, &mut balance, &mut need_to_reserve, false)
+                .unwrap();
         assert_eq!(reserved.grams.as_u128(), 15);
         assert_eq!(balance.grams.as_u128(), 85);
         assert_eq!(need_to_reserve, 0);
@@ -3331,6 +3602,7 @@ mod tests {
             &mut reserve_all_but,
             &mut balance,
             &mut need_to_reserve,
+            false,
         )
         .unwrap();
         assert_eq!(reserved.grams.as_u128(), 60);
@@ -3344,7 +3616,8 @@ mod tests {
                 RESERVE_ALL_BUT + 1,
                 &mut reserve,
                 &mut balance,
-                &mut need_to_reserve
+                &mut need_to_reserve,
+                false
             )
             .unwrap_err(),
             RESULT_CODE_UNKNOWN_OR_INVALID_ACTION
@@ -3353,7 +3626,7 @@ mod tests {
         let mut reserve = CurrencyCollection::with_grams(10);
         let mut balance = CurrencyCollection::with_grams(5);
         assert_eq!(
-            reserve_action_handler(0, &mut reserve, &mut balance, &mut 0).unwrap_err(),
+            reserve_action_handler(0, &mut reserve, &mut balance, &mut 0, false).unwrap_err(),
             RESULT_CODE_NOT_ENOUGH_GRAMS
         );
     }

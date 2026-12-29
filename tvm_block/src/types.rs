@@ -879,13 +879,18 @@ pub trait AddSub {
     fn add(&mut self, other: &Self) -> Result<bool>;
 }
 
-impl AddSub for CurrencyCollection {
-    fn sub(&mut self, other: &Self) -> Result<bool> {
+impl CurrencyCollection {
+    /// Debit a contract action. Reject zero entries during the balance walk:
+    /// a separate scan could traverse an unfunded dictionary in full.
+    pub fn sub_action_value(&mut self, other: &Self, reject_zero: bool) -> Result<bool> {
         let data = self.clone();
         if !self.grams.sub(&other.grams)? {
             return Ok(false);
         }
         let res = other.other.iterate_with_keys(|key: u32, b| -> Result<bool> {
+            if reject_zero && b.is_zero() {
+                return Ok(false);
+            }
             if let Some(mut a) = self.other.get(&key)? {
                 if a >= b {
                     a.sub(&b)?;
@@ -905,6 +910,12 @@ impl AddSub for CurrencyCollection {
             *self = data;
             res
         }
+    }
+}
+
+impl AddSub for CurrencyCollection {
+    fn sub(&mut self, other: &Self) -> Result<bool> {
+        self.sub_action_value(other, false)
     }
 
     fn add(&mut self, other: &Self) -> Result<bool> {

@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Breaking Changes
+
+- Starting with TVM engine version `1.0.9`, omit zero amounts from extra
+  currency dictionaries. Sending or reserving a value with a zero entry
+  fails the action phase with code 38. When sending the entire balance
+  (mode 128), the executor automatically omits stored zero entries from the
+  outgoing message. Special contracts minting a zero amount receive
+  code 40. An empty dictionary remains valid. Existing balances and incoming
+  credits are not migrated or rejected by this rule.
+
 ## [3.1.2] - 2026-12-15
 
 ### Breaking Changes

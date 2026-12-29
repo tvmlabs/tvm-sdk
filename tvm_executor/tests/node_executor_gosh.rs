@@ -273,3 +273,49 @@ fn wasm_block_time_comes_from_execute_params() {
         _ => panic!("unexpected compute phase"),
     }
 }
+
+#[test]
+fn zero_ecc_send_rolls_back_previous_actions_from_engine_1_0_9() {
+    let mut msg = outbound_internal_message(9, 123_000_000, 0);
+    msg.int_header_mut().unwrap().value.set_other(42, 0).unwrap();
+    let mut actions = OutActions::default();
+    actions.push_back(send_action(9, 100_000_000, 0));
+    actions.push_back(OutAction::new_send(0, msg));
+    let code = compile_code(&format!("{}POP c5\n", push_ref_cell_asm(&action_cell(actions))));
+    for patch in [8, 9] {
+        let params = NodeExecuteParamsFixture {
+            engine_version: semver::Version::new(1, 0, patch),
+            ..Default::default()
+        };
+        let observed = ExecutionHarness::default()
+            .run(code.clone(), internal_message(1, 7, 1_000_000_000), params)
+            .unwrap();
+        let description = observed.ordinary_description();
+        let phase = description.action.unwrap();
+        if patch == 8 {
+            assert!(phase.success);
+            assert_eq!(observed.out_messages.len(), 2);
+        } else {
+            assert!(description.aborted);
+            assert_eq!(phase.result_code, 38);
+            assert_eq!(phase.result_arg, Some(1));
+            assert!(observed.out_messages.is_empty());
+        }
+    }
+}
+
+#[test]
+fn zero_ecc_legacy_inbound_credit_is_still_accepted() {
+    let mut msg = internal_message(1, 7, 1_000_000_000);
+    msg.int_header_mut().unwrap().value.set_other(42, 0).unwrap();
+    let params = NodeExecuteParamsFixture {
+        engine_version: semver::Version::new(1, 0, 9),
+        ..Default::default()
+    };
+    let observed = ExecutionHarness::default().run(compile_code("ACCEPT"), msg, params).unwrap();
+    let description = observed.ordinary_description();
+    assert!(!description.aborted);
+    assert!(description.credit_ph.is_some());
+    assert!(observed.account.balance_checked().get_other(42).unwrap().unwrap().is_zero());
+    assert!(observed.out_messages.is_empty());
+}

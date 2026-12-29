@@ -389,7 +389,7 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
                         None
                     };
                     let minted_shell_orig = *minted_shell;
-                    match self.action_phase_with_copyleft(
+                    match self.action_phase_with_copyleft_versioned(
                         &mut tr,
                         account,
                         &original_acc_balance,
@@ -404,6 +404,7 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
                         minted_shell,
                         need_to_burn,
                         message_src_dapp_id,
+                        &params.engine_version,
                     ) {
                         Ok(ActionPhaseResult { phase, messages, copyleft_reward }) => {
                             if !phase.success {
