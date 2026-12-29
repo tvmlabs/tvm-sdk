@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Breaking Changes
+
+- From TVM engine version `1.0.9`, callers must supply `ExecuteParams.extra_currency_limits`.
+  The `message` limit applies to outbound values, including the final amount
+  sent by mode 128. The `action` limit applies to reserve and mint values.
+  Exceeding either limit fails the action phase with code 40.
+- Zero amounts are accepted for extra currency IDs 1 and 2. For other IDs,
+  zero amounts fail sends and reserves with code 38 and minting with code 40.
+  Minting zero for an accepted ID has no effect. The executor drops stored
+  zeros on account access and omits zeros when sending the entire balance.
+  Incoming messages retain the previous credit rules.
+
 ## [3.1.2] - 2026-12-15
 
 ### Breaking Changes

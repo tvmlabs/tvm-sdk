@@ -190,6 +190,7 @@ impl BuildActionsExecuteParamsFixture {
             wasm_component_cache: self.wasm_cache.wasm_component_cache,
             mvconfig: self.mvconfig,
             engine_version: self.engine_version,
+            extra_currency_limits: Some(crate::ExtraCurrencyLimits { message: 32, action: 32 }),
             check_history_proof_hash: None,
         }
     }
