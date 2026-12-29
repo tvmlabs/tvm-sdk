@@ -174,10 +174,12 @@ fn write_with_hashes<W: Write>(
         writer.write_all(&cell.repr_depth().to_be_bytes())?;
     } else {
         hashes_count = cell::hashes_count(raw_data);
-        for i in 0..hashes_count {
+        let mask = cell.level_mask().mask();
+        let levels = (0..=3).filter(|&i| i == 0 || mask & (1 << (i - 1)) != 0);
+        for i in levels.clone() {
             writer.write_all(cell.hash(i).as_slice())?;
         }
-        for i in 0..hashes_count {
+        for i in levels {
             writer.write_all(&cell.depth(i).to_be_bytes())?;
         }
     }
@@ -188,25 +190,79 @@ fn write_with_hashes<W: Write>(
 }
 
 pub fn read_boc3_bytes(data: Arc<Vec<u8>>, boc_offset: usize) -> crate::Result<Vec<Cell>> {
-    let magic = get_u32_checked(&data, boc_offset)?;
-    if magic != BOC_V3_TAG {
-        fail!("Invalid BOC3 magic: {}", magic);
+    let Some(buf) = data.get(boc_offset..) else {
+        fail!("Invalid BOC3 offset");
+    };
+    if get_u32_checked(buf, 0)? != BOC_V3_TAG {
+        fail!("Invalid BOC3 magic");
     }
-    let root_count = get_u32_checked(&data, boc_offset + 4)? as usize;
-    let mut root_cells = Vec::with_capacity(root_count);
-    for i in 0..root_count {
-        let cell_rel_offset = get_u32_checked(&data, boc_offset + 4 + 4 + i * 4)?;
-        root_cells.push(Cell::with_boc3(Boc3Cell::new(
-            data.clone(),
-            boc_offset as Offset,
-            cell_rel_offset,
-        )));
+    let count = get_u32_checked(buf, 4)? as usize;
+    if count == 0 || count > crate::boc::MAX_ROOTS_COUNT || count > (buf.len() - 8) / OFFSET_SIZE {
+        fail!("Invalid BOC3 root count");
     }
-    Ok(root_cells)
+    let base = Offset::try_from(boc_offset)?;
+    let mut roots = Vec::with_capacity(count);
+    let mut last = 0;
+    for i in 0..count {
+        let offset = get_u32_checked(buf, 8 + i * OFFSET_SIZE)?;
+        if offset as usize >= buf.len() || base.checked_add(offset).is_none() {
+            fail!("Invalid BOC3 root offset");
+        }
+        last = last.max(offset);
+        roots.push(offset);
+    }
+
+    // The writer emits children before parents. Only completed records can
+    // be referenced, so every edge points to a cell boundary and is acyclic.
+    let mut starts = std::collections::HashSet::new();
+    let mut pos = 8 + count * OFFSET_SIZE;
+    while pos <= last as usize {
+        let raw = &buf[pos..];
+        cell::check_cell_buf(raw, true)?;
+        let len = cell::full_len(raw);
+        let size = if cell::is_big_cell(raw) {
+            if raw.get(len..len + SHA256_SIZE)
+                != Some(crate::sha256_digest(cell::cell_data(raw)).as_slice())
+            {
+                fail!("Invalid BOC3 big cell hash");
+            }
+            len + SHA256_SIZE
+        } else {
+            let size = stats_offset(raw) + 8;
+            if !cell::store_hashes(raw)
+                || raw.len() < size
+                || (raw[1] & 1 != 0 && raw[len - 1] & 0x7f == 0)
+                || (cell::exotic(raw)
+                    && matches!(cell::cell_type(raw), CellType::Big | CellType::Ordinary))
+                || (cell::cell_type(raw) == CellType::External && cell::level(raw) != 0)
+            {
+                fail!("Invalid BOC3 cell record");
+            }
+            let mut refs = smallvec::SmallVec::new();
+            for i in 0..cell::refs_count(raw) {
+                let child = get_u32_checked(raw, len + i * OFFSET_SIZE)?;
+                if !starts.contains(&child) {
+                    fail!("Invalid BOC3 child offset");
+                }
+                refs.push(Cell::with_boc3(Boc3Cell::new(data.clone(), base, child)));
+            }
+            cell::DataCell::validate_boc3(&data, boc_offset + pos, refs)?;
+            size
+        };
+        starts.insert(pos as Offset);
+        pos += size;
+    }
+    if roots.iter().any(|offset| !starts.contains(offset)) {
+        fail!("Invalid BOC3 root boundary");
+    }
+    Ok(roots
+        .into_iter()
+        .map(|offset| Cell::with_boc3(Boc3Cell::new(data.clone(), base, offset)))
+        .collect())
 }
 
 fn get_u32_checked(buf: &[u8], offset: usize) -> crate::Result<u32> {
-    if buf.len() - offset >= 4 {
+    if buf.len().saturating_sub(offset) >= 4 {
         let mut offset_buf = [0u8; 4];
         offset_buf.copy_from_slice(&buf[offset..offset + 4]);
         Ok(u32::from_be_bytes(offset_buf))
@@ -315,7 +371,7 @@ impl Boc3Cell {
     pub(crate) fn depth(&self, index: usize) -> u16 {
         let cell_raw = self.unbounded_raw_data();
         if cell::is_big_cell(cell_raw) {
-            return 1;
+            return 0;
         }
         let mut index = cell::level_mask(cell_raw).calc_hash_index(index);
         let cell_type = cell::cell_type(cell_raw);
@@ -364,4 +420,79 @@ impl Boc3Cell {
 
 fn stats_offset(raw_data: &[u8]) -> usize {
     cell::full_len(raw_data) + cell::refs_count(raw_data) * OFFSET_SIZE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boc3_checks_records_before_returning_roots() {
+        let mut builder = crate::BuilderData::new();
+        builder.checked_append_reference(Cell::default()).unwrap();
+        let root = builder.into_cell().unwrap();
+        let bytes = write_boc3_to_bytes(&[root.clone()]).unwrap();
+        assert_eq!(crate::read_single_root_boc(&bytes).unwrap(), root);
+        for end in 0..bytes.len() {
+            assert!(read_boc3_bytes(Arc::new(bytes[..end].to_vec()), 0).is_err());
+        }
+        let parent = get_u32_checked(&bytes, 8).unwrap() as usize;
+        let link = parent + cell::full_len(&bytes[parent..]);
+        for (index, value) in
+            [(4, u32::MAX), (8, u32::MAX), (8, 13), (link, parent as u32), (link, 13)]
+        {
+            let mut bad = bytes.clone();
+            bad[index..index + 4].copy_from_slice(&value.to_be_bytes());
+            assert!(crate::read_single_root_boc(&bad).is_err());
+            assert!(crate::BocReader::new().read_inmem(Arc::new(bad)).is_err());
+        }
+        for index in [12 + 2, parent + 2, parent + 2 + SHA256_SIZE] {
+            let mut bad = bytes.clone();
+            bad[index] ^= 1;
+            assert!(crate::read_single_root_boc(&bad).is_err());
+            assert!(crate::BocReader::new().read_inmem(Arc::new(bad)).is_err());
+        }
+        assert!(read_boc3_bytes(Arc::new(bytes), usize::MAX).is_err());
+    }
+
+    #[test]
+    fn boc3_pruned_branch_with_sparse_mask() {
+        let mut payload = vec![u8::from(CellType::PrunedBranch), 2];
+        payload.extend([0; SHA256_SIZE + DEPTH_SIZE]);
+        payload.push(0x80);
+        let branch = Cell::with_data(
+            cell::DataCell::with_params(
+                smallvec::smallvec![],
+                &payload,
+                CellType::PrunedBranch,
+                2,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let mut builder = crate::BuilderData::new();
+        builder.checked_append_reference(branch).unwrap();
+        let root = builder.into_cell().unwrap();
+        let mut bytes = write_boc3_to_bytes(std::slice::from_ref(&root)).unwrap();
+        assert_eq!(crate::read_single_root_boc(&bytes).unwrap(), root);
+        bytes[12 + 2] ^= 1;
+        assert!(crate::read_single_root_boc(&bytes).is_err());
+    }
+
+    #[test]
+    fn boc3_multiple_roots_with_prefix() {
+        let big = crate::create_big_cell(&[42; 256]).unwrap();
+        let mut builder = crate::BuilderData::new();
+        builder.checked_append_reference(big.clone()).unwrap();
+        let roots = vec![builder.into_cell().unwrap(), big.clone(), big.to_external().unwrap()];
+        let mut bytes = vec![0; 7];
+        bytes.extend(write_boc3_to_bytes(&roots).unwrap());
+        assert_eq!(read_boc3_bytes(Arc::new(bytes.clone()), 7).unwrap(), roots);
+        bytes[7 + 8 + 4 * roots.len() + 4] ^= 1;
+        assert!(read_boc3_bytes(Arc::new(bytes), 7).is_err());
+    }
 }

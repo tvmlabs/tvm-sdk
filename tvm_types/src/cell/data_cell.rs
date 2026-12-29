@@ -194,6 +194,34 @@ impl DataCell {
         Ok(cell)
     }
 
+    // BOC3 validation must not update the thread-local construction counters.
+    pub(super) fn validate_boc3(
+        buffer: &Arc<Vec<u8>>,
+        offset: usize,
+        references: SmallVec<[Cell; 4]>,
+    ) -> crate::Result<()> {
+        let raw = &buffer[offset..];
+        let kind = cell::cell_type(raw);
+        let cell_data = if kind == CellType::PrunedBranch {
+            // BOC3 adds a representation hash even for pruned branches.
+            let mut bytes = vec![raw[0] & !cell::HASHES_D1_FLAG, raw[1]];
+            bytes.extend_from_slice(cell::cell_data(raw));
+            CellData::with_raw_data(bytes)?
+        } else {
+            CellData::with_external_data(buffer, offset)?
+        };
+        let mut cell = Self { cell_data, references, tree_bits_count: 0, tree_cell_count: 0 };
+        cell.finalize(true, None)?;
+        if matches!(kind, CellType::PrunedBranch | CellType::External)
+            && (cell.hash(3).as_slice() != cell::hash(raw, 0)
+                || cell.depth(3) != cell::depth(raw, 0)
+                || cell.depth(3) > MAX_DEPTH)
+        {
+            fail!("Invalid BOC3 representation hash or depth");
+        }
+        Ok(())
+    }
+
     fn finalize(&mut self, force: bool, max_depth: Option<u16>) -> crate::Result<()> {
         if !force && self.store_hashes() {
             return Ok(());
@@ -333,6 +361,9 @@ impl DataCell {
                 let tree_cells_count_len = (lengths >> 4) as usize;
                 let tree_bits_count_len = (lengths & 0x0F) as usize;
 
+                if tree_cells_count_len > 8 || tree_bits_count_len > 8 {
+                    fail!("Invalid external cell counter length");
+                }
                 if bit_len != 8 * (lengths_offset + 1 + tree_bits_count_len + tree_cells_count_len)
                 {
                     fail!(

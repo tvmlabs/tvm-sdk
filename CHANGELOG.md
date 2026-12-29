@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixes
+
+- BOC v3 readers now validate cell references, hashes and depths during decoding
+  and return an error for malformed records. BOC v3 writers now store the correct
+  hashes and depths for cells with sparse level masks.
+
 ## [3.1.2] - 2026-12-15
 
 ### Breaking Changes

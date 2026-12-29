@@ -57,7 +57,7 @@ const BOC_GENERIC_V2_TAG: u32 = 0xb6ff9a73; // with big cells
 // - uses child offsets instead of indexes.
 pub(crate) const BOC_V3_TAG: u32 = 0xacc3a728;
 
-const MAX_ROOTS_COUNT: usize = 1024;
+pub(crate) const MAX_ROOTS_COUNT: usize = 1024;
 
 pub trait OrderedCellsStorage {
     fn get_cell_by_index(&self, index: u32) -> Result<Cell>;
