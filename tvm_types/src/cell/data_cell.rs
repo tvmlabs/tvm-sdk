@@ -158,7 +158,7 @@ impl DataCell {
                 UNIQUE_BLOOM.with_borrow_mut(|x| x.insert(&HashableCell::Any(r.clone())));
                 // Count new cell exactly once
                 depths.push(r.depths());
-                depth = depth.max(r.depths().iter().sum::<u16>());
+                depth = depth.max(r.depths().into_iter().fold(0u16, u16::saturating_add));
                 depth2 = depth2.saturating_add(r.tree_cell_count());
                 counts.push(r.tree_bits_count());
                 count = count.saturating_add(r.tree_bits_count());
@@ -194,6 +194,37 @@ impl DataCell {
         Ok(cell)
     }
 
+    // BOC3 validation must not update the thread-local construction counters.
+    pub(super) fn validate_boc3(
+        buffer: &Arc<Vec<u8>>,
+        offset: usize,
+        references: SmallVec<[Cell; 4]>,
+        max_depth: u16,
+    ) -> crate::Result<(u64, u64)> {
+        let raw = &buffer[offset..];
+        let kind = cell::cell_type(raw);
+        let cell_data = if kind == CellType::PrunedBranch {
+            // BOC3 adds a representation hash even for pruned branches.
+            let mut bytes = vec![raw[0] & !cell::HASHES_D1_FLAG, raw[1]];
+            bytes.extend_from_slice(cell::cell_data(raw));
+            CellData::with_raw_data(bytes)?
+        } else {
+            CellData::with_external_data(buffer, offset)?
+        };
+        // Match construct_cell without external overrides. External cells
+        // supply their own counters in the payload during finalization.
+        let tree_bits_count = cell_data.bit_length() as u64;
+        let mut cell = Self { cell_data, references, tree_bits_count, tree_cell_count: 1 };
+        cell.finalize(true, Some(max_depth))?;
+        if matches!(kind, CellType::PrunedBranch | CellType::External)
+            && (cell.hash(3).as_slice() != cell::hash(raw, 0)
+                || cell.depth(3) != cell::depth(raw, 0))
+        {
+            fail!("Invalid BOC3 representation hash or depth");
+        }
+        Ok((cell.tree_cell_count, cell.tree_bits_count))
+    }
+
     fn finalize(&mut self, force: bool, max_depth: Option<u16>) -> crate::Result<()> {
         if !force && self.store_hashes() {
             return Ok(());
@@ -203,6 +234,7 @@ impl DataCell {
 
         // Check data size and references count
 
+        let max_depth = max_depth.unwrap_or(MAX_DEPTH).min(MAX_DEPTH);
         let bit_len = self.bit_length();
         let cell_type = self.cell_type();
         let store_hashes = self.store_hashes();
@@ -246,7 +278,7 @@ impl DataCell {
                 let mut offset = 1 + 1 + level * SHA256_SIZE;
                 for _ in 0..level {
                     let depth = ((data[offset] as u16) << 8) | (data[offset + 1] as u16);
-                    if depth > MAX_DEPTH {
+                    if depth > max_depth {
                         fail!("Depth of pruned branch cell is too big");
                     }
                     offset += DEPTH_SIZE;
@@ -315,7 +347,9 @@ impl DataCell {
                 }
             }
             CellType::Big => {
-                // all checks were performed before finalization
+                if !cell::is_big_cell(self.raw_data()?) {
+                    fail!("Invalid big cell descriptor");
+                }
             }
             CellType::External => {
                 // type + hash + depth + (tree cells count len | tree bits count
@@ -327,12 +361,18 @@ impl DataCell {
                 if !self.references.is_empty() {
                     fail!("fail creating external cell: references {} != 0", self.references.len())
                 }
+                if self.depth(0) > max_depth {
+                    fail!("Depth of external cell is too big");
+                }
                 let lengths_offset = 1 + SHA256_SIZE + 2;
                 let mut reader = Cursor::new(&self.data()[lengths_offset..]);
                 let lengths = reader.read_byte()?;
                 let tree_cells_count_len = (lengths >> 4) as usize;
                 let tree_bits_count_len = (lengths & 0x0F) as usize;
 
+                if tree_cells_count_len > 8 || tree_bits_count_len > 8 {
+                    fail!("Invalid external cell counter length");
+                }
                 if bit_len != 8 * (lengths_offset + 1 + tree_bits_count_len + tree_cells_count_len)
                 {
                     fail!(
@@ -343,10 +383,10 @@ impl DataCell {
                 }
 
                 let mut buffer = [0u8; 8];
-                let _ = reader.read(&mut buffer[tree_cells_count_len..])?;
+                reader.read_exact(&mut buffer[8 - tree_cells_count_len..])?;
                 let tree_cell_count = u64::from_be_bytes(buffer);
                 let mut buffer = [0u8; 8];
-                let _ = reader.read(&mut buffer[tree_bits_count_len..])?;
+                reader.read_exact(&mut buffer[8 - tree_bits_count_len..])?;
                 let tree_bits_count = u64::from_be_bytes(buffer);
 
                 self.tree_bits_count = tree_bits_count;
@@ -431,10 +471,9 @@ impl DataCell {
                 // depth
                 for child in self.references.iter() {
                     let child_depth = child.depth(i + is_merkle_cell as usize);
-                    depth = max(depth, child_depth + 1);
-                    let max_depth = max_depth.unwrap_or(MAX_DEPTH);
+                    depth = max(depth, child_depth.saturating_add(1));
                     if depth > max_depth {
-                        fail!("fail creating cell: depth {} > {}", depth, max_depth.min(MAX_DEPTH))
+                        fail!("fail creating cell: depth {} > {}", depth, max_depth)
                     }
                     hasher.update(child_depth.to_be_bytes());
                 }

@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.1.3] - 2026-12-29
+
+### Fixes
+
+- BOC v3 readers now validate cell references, hashes and depths during decoding
+  and return an error for malformed records. BOC v3 writers now store the correct
+  hashes and depths for cells with sparse level masks.
+- `BocReader` now applies the configured depth limit (default 2048) and abort
+  callback to BOC v3. It rejects inconsistent cell and bit counts and trailing
+  bytes. Cells read from v3 can be written back in the ordinary BOC format.
+- Ordinary BOC readers now accept a single big cell and reject invalid big cell
+  descriptors and excessive depths. External cell counters are decoded using
+  the lengths in the payload.
+
 ## [3.1.2] - 2026-12-15
 
 ### Breaking Changes

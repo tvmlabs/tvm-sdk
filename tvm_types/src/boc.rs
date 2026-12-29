@@ -44,8 +44,6 @@ use crate::cell::{self};
 use crate::crc32_digest;
 use crate::error;
 use crate::fail;
-use crate::full_len;
-use crate::read_boc3_bytes;
 
 const BOC_INDEXED_TAG: u32 = 0x68ff65f3; // deprecated, is used only for read
 const BOC_INDEXED_CRC32_TAG: u32 = 0xacc3a728; // deprecated, is used only for read
@@ -57,7 +55,7 @@ const BOC_GENERIC_V2_TAG: u32 = 0xb6ff9a73; // with big cells
 // - uses child offsets instead of indexes.
 pub(crate) const BOC_V3_TAG: u32 = 0xacc3a728;
 
-const MAX_ROOTS_COUNT: usize = 1024;
+pub(crate) const MAX_ROOTS_COUNT: usize = 1024;
 
 pub trait OrderedCellsStorage {
     fn get_cell_by_index(&self, index: u32) -> Result<Cell>;
@@ -130,6 +128,17 @@ pub struct BocWriter<'a, S: OrderedCellsStorage> {
     big_cells_count: usize,
     big_cells_size: usize,
     abort: &'a dyn Fn() -> bool,
+}
+
+// Ordinary BOCs keep the pruned branch's hashes in its payload only.
+fn ordinary_cell_bytes(cell: &Cell) -> Result<std::borrow::Cow<'_, [u8]>> {
+    let raw = cell.raw_data()?;
+    if cell::store_hashes(raw) && cell.cell_type() == CellType::PrunedBranch {
+        let mut bytes = vec![raw[0] & !cell::HASHES_D1_FLAG, raw[1]];
+        bytes.extend_from_slice(cell::cell_data(raw));
+        return Ok(bytes.into());
+    }
+    Ok(raw.into())
 }
 
 pub fn write_boc(root_cell: &Cell) -> Result<Vec<u8>> {
@@ -396,7 +405,8 @@ impl BocWriterStack {
                     iteration += 1;
 
                     // update counters
-                    let raw_cell = full_len(loaded.cell.raw_data()?);
+                    let bytes = ordinary_cell_bytes(&loaded.cell)?;
+                    let raw_cell = bytes.len();
                     let cell_size = raw_cell + TEMP_REF_SIZE * loaded.cell.references_count();
                     cell_sizes.push(cell_size as u16);
                     ref_count += loaded.cell.references_count();
@@ -404,7 +414,7 @@ impl BocWriterStack {
                     raw_cell_size += raw_cell;
 
                     // write cella and references to the temp file
-                    temp_file_buffer.write_all(loaded.cell.raw_data()?)?;
+                    temp_file_buffer.write_all(&bytes)?;
                     for index in loaded.references.iter() {
                         let index = remap.get(index).ok_or_else(|| error!("index not found"))?;
                         temp_file_buffer.write_all(index)?;
@@ -580,7 +590,7 @@ impl<'a, S: OrderedCellsStorage> BocWriter<'a, S> {
             for cell_index in (0..self.cells_count).rev() {
                 check_abort(self.abort)?;
                 let cell = &self.cells.get_cell_by_index(cell_index as u32)?;
-                total_size += full_len(cell.raw_data()?) + ref_size * cell.references_count();
+                total_size += ordinary_cell_bytes(cell)?.len() + ref_size * cell.references_count();
                 dest.write_all(&(total_size as u64).to_be_bytes()[(8 - offset_size)..8])?;
             }
         }
@@ -589,7 +599,7 @@ impl<'a, S: OrderedCellsStorage> BocWriter<'a, S> {
         for cell_rev_index in (0..self.cells_count).rev() {
             check_abort(self.abort)?;
             let cell = &self.cells.get_cell_by_index(cell_rev_index as u32)?;
-            dest.write_all(cell.raw_data()?)?;
+            dest.write_all(&ordinary_cell_bytes(cell)?)?;
             let cell_index = self.cells_count - 1 - cell_rev_index;
             for i in 0..cell.references_count() {
                 let child_hash = cell.reference_repr_hash(i).unwrap();
@@ -653,7 +663,7 @@ impl<'a, S: OrderedCellsStorage> BocWriter<'a, S> {
 
     fn update_counters(&mut self, cell: &Cell) -> Result<()> {
         self.cells_count += 1;
-        let cell_size = cell.raw_data()?.len();
+        let cell_size = ordinary_cell_bytes(cell)?.len();
         self.data_size += cell_size;
         self.references += cell.references_count();
         if cell.cell_type() == CellType::Big {
@@ -676,7 +686,7 @@ impl<'a, S: OrderedCellsStorage> BocWriter<'a, S> {
     }
 }
 
-fn check_abort(abort: &dyn Fn() -> bool) -> Result<()> {
+pub(crate) fn check_abort(abort: &dyn Fn() -> bool) -> Result<()> {
     if abort() {
         fail!("Operation was aborted");
     }
@@ -827,10 +837,14 @@ impl<'a> BocReader<'a> {
 
         let header = Self::read_header(&mut src)?;
         if header.magic == BOC_V3_TAG {
+            check_abort(self.abort)?;
             let mut buf = Vec::new();
             buf.extend_from_slice(&header.magic.to_be_bytes());
             src.read_to_end(&mut buf)?;
-            return Ok(BocReaderResult { header, roots: read_boc3_bytes(Arc::new(buf), 0)? });
+            return Ok(BocReaderResult {
+                header,
+                roots: cell::read_boc3_with_limits(Arc::new(buf), 0, self.max_depth, self.abort)?,
+            });
         }
         let header_len = src.stream_position()? - position;
 
@@ -931,7 +945,10 @@ impl<'a> BocReader<'a> {
 
         let header = Self::read_header(&mut src)?;
         if header.magic == BOC_V3_TAG {
-            return Ok(BocReaderResult { header, roots: read_boc3_bytes(data, 0)? });
+            return Ok(BocReaderResult {
+                header,
+                roots: cell::read_boc3_with_limits(data, 0, self.max_depth, self.abort)?,
+            });
         }
 
         Self::precheck_cells_tree_len(&header, src.position(), data.len() as u64, false)?;
@@ -1194,8 +1211,8 @@ impl<'a> BocReader<'a> {
         let min_cell_size = 2; // descr bytes only
         // every raw cell except roots must be referenced at least once, hence
         // the formula
-        let tot_cells_size_minimal =
-            (cells_count - big_cells_count) * (min_cell_size + ref_size) - ref_size * roots_count;
+        let tot_cells_size_minimal = (cells_count - big_cells_count) * min_cell_size
+            + cells_count.saturating_sub(roots_count) * ref_size;
         if tot_cells_size - big_cells_size < tot_cells_size_minimal {
             fail!("tot_cells_size is too small with respect to cells_count");
         }
@@ -1483,6 +1500,78 @@ mod tests {
     use super::*;
     use crate::BuilderData;
 
+    fn check_both(bytes: &[u8], expected: Option<&Cell>) {
+        for result in [
+            BocReader::new().read(&mut Cursor::new(bytes)),
+            BocReader::new().read_inmem(Arc::new(bytes.to_vec())),
+        ] {
+            if let Some(root) = expected {
+                assert_eq!(&result.unwrap().withdraw_single_root().unwrap(), root);
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn single_big_cell_roundtrips_and_requires_big_descriptor() {
+        let big = crate::create_big_cell(&[42; 256]).unwrap();
+        check_both(&write_boc(&big).unwrap(), Some(&big));
+
+        let mut bytes = write_boc(&byte_cell(CellType::BIG)).unwrap();
+        let mut cursor = Cursor::new(&bytes);
+        BocReader::read_header(&mut cursor).unwrap();
+        let start = cursor.position() as usize;
+        bytes[start] |= cell::EXOTIC_D1_FLAG;
+        check_both(&bytes, None);
+    }
+
+    #[test]
+    fn external_cell_depth_and_counter_lengths() {
+        let external = crate::create_big_cell(&[42; 256]).unwrap().to_external().unwrap();
+        assert_eq!((external.tree_cell_count(), external.tree_bits_count()), (1, 2048));
+        let bytes = write_boc(&external).unwrap();
+        check_both(&bytes, Some(&external));
+        let mut cursor = Cursor::new(&bytes);
+        BocReader::read_header(&mut cursor).unwrap();
+        let depth = cursor.position() as usize + 2 + 1 + SHA256_SIZE;
+        let mut bad = bytes.clone();
+        bad[depth..depth + 2].copy_from_slice(&u16::MAX.to_be_bytes());
+        check_both(&bad, None);
+        for lengths in [0x90, 0x09, 0x11] {
+            let mut bad = bytes.clone();
+            bad[depth + 2] = lengths;
+            check_both(&bad, None);
+        }
+    }
+
+    #[test]
+    fn large_child_depths_do_not_wrap() {
+        let mut payload = vec![CellType::PRUNED_BRANCH, 3];
+        payload.extend([0; 2 * SHA256_SIZE]);
+        payload.extend([0x80, 0, 0x80, 0, 0x80]);
+        let branch = Cell::with_data(
+            DataCell::with_params(
+                smallvec::smallvec![],
+                &payload,
+                CellType::PrunedBranch,
+                3,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let mut builder = BuilderData::new();
+        builder.checked_append_reference(branch).unwrap();
+        let root = builder.finalize(crate::MAX_DEPTH).unwrap();
+        assert_eq!(root.depth(0), 32769);
+        let bytes = write_boc(&root).unwrap();
+        check_both(&bytes, None);
+    }
+
     fn byte_cell(byte: u8) -> Cell {
         BuilderData::with_raw(vec![byte], 8).unwrap().into_cell().unwrap()
     }
@@ -1672,7 +1761,7 @@ mod tests {
         let mut cursor = Cursor::new(&boc);
         let _ = BocReader::read_header(&mut cursor).unwrap();
         let first_cell_offset = cursor.position() as usize;
-        let raw_len = full_len(&boc[first_cell_offset..first_cell_offset + 2]);
+        let raw_len = cell::full_len(&boc[first_cell_offset..first_cell_offset + 2]);
         boc[first_cell_offset + raw_len] = 0;
 
         assert!(read_boc(&boc).is_err());

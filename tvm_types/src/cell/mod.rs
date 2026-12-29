@@ -28,6 +28,7 @@ mod boc3_cell;
 mod usage_cell;
 pub use boc3_cell::Boc3Cell;
 pub use boc3_cell::read_boc3_bytes;
+pub(crate) use boc3_cell::read_boc3_with_limits;
 pub use boc3_cell::write_boc3;
 pub use boc3_cell::write_boc3_to_bytes;
 pub use data_cell::DataCell;
